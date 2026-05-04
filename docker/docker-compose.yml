@@ -1,0 +1,9 @@
+version: "3.9"
+
+services:
+  workspace:
+    build: .
+    container_name: factory_workspace
+    volumes:
+      - ../workspace:/workspace
+    tty: true
