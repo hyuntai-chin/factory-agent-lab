@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 import subprocess
 
 
@@ -20,13 +21,18 @@ def read_file(path: str) -> str:
     return Path(path).read_text(encoding="utf-8")
 
 
-def run_cmd(cmd: str, cwd: str | None = None) -> str:
+def run_cmd(cmd: str, cwd: str | None = None, env: dict[str, str] | None = None) -> str:
+    command_env = os.environ.copy()
+    if env:
+        command_env.update(env)
+
     result = subprocess.run(
         cmd,
         shell=True,
         capture_output=True,
         text=True,
         cwd=cwd,
+        env=command_env,
     )
     return (result.stdout or "") + (result.stderr or "")
 

@@ -6,7 +6,7 @@ Slack 슬래시 커맨드로 OpenAI 기반 스캐폴딩을 호출하고, 생성 
 
 - `slack_app`: Slack Socket Mode 앱 진입점
 - `orchestrator`: 명령 해석, OpenAI 호출, 파일/디렉터리 생성
-- `workspace/app`: 생성된 프로젝트가 놓이는 작업 공간이며, 바깥 저장소와는 별도 Git 저장소로 유지할 수 있음
+- `workspace/projects`: 생성된 프로젝트가 놓이는 작업 공간이며, 각 프로젝트를 별도 Git 저장소로 유지할 수 있음
 
 ## 전체 구조
 
@@ -27,6 +27,7 @@ factory-agent-lab/
     │   │   └── core.py
     │   └── tests/
     │       └── test_core.py
+    ├── projects/
     ├── prompts/
     ├── runs/
     └── scripts/
@@ -58,18 +59,18 @@ factory-agent-lab/
 
 핵심 기능:
 
-- `/factory help`, `/factory status`, `/factory init` 처리
+- `/factory help`, `/factory status`, `/factory init <project-name>` 처리
 - OpenAI가 반환한 JSON 계획을 정규화
-- 생성 대상 경로를 현재는 `workspace/app` 내부로 제한
+- 생성 대상 경로를 `workspace/projects/<project-name>` 내부로 제한
 - 허용된 명령만 실행
 
 주요 내부 함수:
 
 - `_normalize_relative_path()`
-  - `workspace/app/...` 같이 들어온 경로를 상대 경로로 보정
+  - `workspace/projects/...` 또는 예전 `workspace/app/...` 형태로 들어온 경로를 상대 경로로 보정
   - 절대경로나 루트 작업공간 중복 접두사를 제거
 - `_normalize_command()`
-  - 현재는 `git init` 만 허용 대상으로 정규화
+  - 현재는 `git init`, `git add .`, `git commit -m "..."` 만 허용 대상으로 정규화
 - `_normalize_plan()`
   - OpenAI 응답 JSON에서 `directories`, `files`, `commands`를 정리
 - `_apply_setup_plan()`
@@ -85,7 +86,7 @@ factory-agent-lab/
 
 - `help`: 사용 가능한 명령 목록 반환
 - `status`: 워크스페이스 경로와 상태 반환
-- `init`: OpenAI에 최소 Python simulation 프로젝트 스켈레톤 생성 계획 요청 후 반영
+- `init <project-name>`: OpenAI에 최소 Python simulation 프로젝트 스켈레톤 생성 계획 요청 후 반영
 
 ### 3. OpenAI 호출 계층
 
@@ -94,7 +95,7 @@ factory-agent-lab/
 동작 방식:
 
 - `OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))` 로 클라이언트 생성
-- `setup_agent(task)` 에서 긴 프롬프트를 만들어 모델에 전달
+- `setup_agent(project_name, task)` 에서 긴 프롬프트를 만들어 모델에 전달
 - 모델이 아래 스키마의 JSON만 반환하도록 강제
 
 ```json
@@ -106,17 +107,18 @@ factory-agent-lab/
       "content": "..."
     }
   ],
-  "commands": ["git init"]
+  "commands": ["git init", "git add .", "git commit -m \"Initial commit\""]
 }
 ```
 
 프롬프트에서 강제하는 제약:
 
 - 경로는 반드시 상대 경로
-- `workspace/app` 접두사 금지
+- `workspace/projects/<project-name>` 접두사 금지
 - 최소한의 파일만 생성
 - 명령은 안전한 최소 명령만 포함
-- `git` 이 필요하면 정확히 `git init` 만 허용
+- Git 초기화가 필요하면 에이전트가 `git init`, `git add .`, `git commit -m "..."` 를 선택 가능
+- 생성 프로젝트의 첫 커밋이 필요하면 오케스트레이터가 바깥 저장소의 Git 사용자 정보를 환경변수로 전달
 
 ### 4. 파일 시스템/유틸 계층
 
@@ -133,16 +135,16 @@ factory-agent-lab/
 주의할 점:
 
 - `run_cmd()` 는 `shell=True` 를 사용합니다.
-- 다만 상위 로직에서 명령 화이트리스트를 두고 있어서 현재는 `git init` 만 실제 실행됩니다.
+- 다만 상위 로직에서 명령 화이트리스트를 두고 있어서 현재는 제한된 Git 명령만 실제 실행됩니다.
 
 ### 5. 실제 작업 공간
 
-현재 샘플 생성물은 `workspace/app` 아래에 있지만, 이 디렉터리는 바깥 오케스트레이터 저장소와 분리된 생성 프로젝트 영역으로 보는 편이 맞습니다.
+현재 샘플 생성물은 `workspace/app` 아래에 있지만, 새 생성 프로젝트의 기본 대상은 `workspace/projects/<project-name>` 입니다.
 
 운영 의도:
 
 - 바깥 저장소는 Slack 앱, 오케스트레이터, Docker, 문서 같은 인프라 코드 관리
-- `workspace/app` 은 생성 결과물 또는 실험 프로젝트 이력 관리
+- `workspace/projects/<name>` 은 생성 결과물 또는 실험 프로젝트 이력 관리
 - 향후에는 `workspace/projects/<name>` 같은 구조로 확장 가능
 
 [workspace/app/simulation/core.py](/home/chinhyuntai/projects/factory-agent-lab/workspace/app/simulation/core.py) 는 매우 단순한 샘플 시뮬레이션 클래스입니다.
@@ -161,16 +163,16 @@ factory-agent-lab/
 
 ## 동작 흐름
 
-`/factory init` 기준 전체 흐름은 아래와 같습니다.
+`/factory init demo-sim` 기준 전체 흐름은 아래와 같습니다.
 
-1. Slack 사용자가 `/factory init` 실행
+1. Slack 사용자가 `/factory init demo-sim` 실행
 2. Slack 앱이 커맨드를 수신
-3. `orchestrator.main.run("init")` 호출
-4. `setup_agent("initialize a minimal Python simulation project")` 실행
+3. `orchestrator.main.run("init demo-sim")` 호출
+4. `setup_agent("demo-sim", "initialize a minimal Python simulation project")` 실행
 5. OpenAI가 JSON 계획 반환
 6. Orchestrator가 경로/명령을 정규화
-7. 현재는 `workspace/app` 아래에 디렉터리/파일 생성
-8. 허용된 명령만 실행
+7. `workspace/projects/demo-sim` 아래에 디렉터리/파일 생성
+8. 에이전트가 계획에 포함한 허용 Git 명령이 있으면 프로젝트 디렉터리에서 실행
 9. 생성 결과를 Slack 응답으로 반환
 
 ## 사용법
@@ -209,7 +211,7 @@ OPENAI_API_KEY=your-openai-api-key
 
 - 현재 작업 트리의 `.env` 에는 실제 토큰 값이 들어 있으므로 바로 교체 또는 로테이션하는 것이 안전합니다.
 - `orchestrator/agents.py` 는 import 시점에 `OPENAI_API_KEY` 를 읽으므로, Slack 앱 밖에서 직접 `orchestrator.main` 을 사용할 때도 환경변수가 먼저 잡혀 있어야 합니다.
-- 루트 Git에서는 `workspace/app` 을 추적하지 않도록 설정되어 있으므로, 생성 프로젝트는 별도 저장소로 관리하는 전제를 권장합니다.
+- 루트 Git에서는 `workspace/projects/` 를 추적하지 않도록 설정되어 있으므로, 생성 프로젝트는 별도 저장소로 관리하는 전제를 권장합니다.
 
 ### 3. Slack 앱 생성
 
@@ -242,7 +244,7 @@ Slack 앱 관리 화면에서 최소한 아래 작업이 필요합니다.
 ### 5. Slack 앱 실행
 
 ```bash
-./.venv/bin/python slack_app/app.py
+./.venv/bin/python -m slack_app.app
 ```
 
 정상 시작 시:
@@ -259,36 +261,43 @@ Starting Slack app in Socket Mode...
 - `.env` 에 Slack/OpenAI 토큰이 모두 있어야 함
 - Slack 앱이 현재 워크스페이스에 설치되어 있어야 함
 
+직접 파일 실행도 가능합니다.
+
+```bash
+./.venv/bin/python slack_app/app.py
+```
+
 실행하지 않으면 발생하는 문제:
 
 - 프로세스가 꺼져 있으면 Slack 명령에 응답하지 않음
 - `SLACK_BOT_TOKEN` 또는 `SLACK_APP_TOKEN` 이 없으면 앱 시작 시 예외 발생
-- `OPENAI_API_KEY` 가 없으면 현재 구조상 Slack 앱 import 단계에서 실패할 수 있어 `/factory help`, `/factory status`, `/factory init` 모두 사용 불가
+- `OPENAI_API_KEY` 가 없으면 현재 구조상 Slack 앱 import 단계에서 실패할 수 있어 `/factory help`, `/factory status`, `/factory init <project-name>` 모두 사용 불가
 
 ### 6. Slack 명령 사용
 
 ```text
 /factory help
 /factory status
-/factory init
+/factory init demo-sim
 ```
 
 각 명령 설명:
 
 - `/factory help`: 지원 명령 목록 확인
-- `/factory status`: 오케스트레이터 상태와 작업공간 위치 확인
-- `/factory init`: 최소 Python simulation 프로젝트 골격 생성
+- `/factory status`: 오케스트레이터 상태와 프로젝트 루트 위치 확인
+- `/factory init demo-sim`: `workspace/projects/demo-sim` 아래에 최소 Python simulation 프로젝트 골격 생성
 
 예상 동작:
 
 - `/factory help`
-  - `available commands: init, status, help`
+  - `available commands: init <project-name>, status, help`
 - `/factory status`
   - `status: ok`
-  - `workspace: .../workspace/app`
-- `/factory init`
-  - OpenAI가 생성한 계획에 따라 현재는 `workspace/app` 아래 파일/디렉터리를 생성
-  - 필요 시 `git init` 실행
+  - `projects root: .../workspace/projects`
+- `/factory init demo-sim`
+  - OpenAI가 생성한 계획에 따라 `workspace/projects/demo-sim` 아래 파일/디렉터리를 생성
+  - 에이전트 계획에 따라 `git init`, `git add .`, `git commit -m "..."` 를 실행할 수 있음
+  - 첫 커밋 시 바깥 저장소의 `user.name`, `user.email` 이 Git author/committer 환경변수로 전달됨
 
 ### 7. Slack 없이 로컬에서 확인하는 방법
 
@@ -347,7 +356,7 @@ cd workspace/app
 저장소 경계는 아래처럼 보는 것이 적절합니다.
 
 - 이 저장소: Slack 앱과 오케스트레이터 코드
-- `workspace/app`: 생성 프로젝트 작업 공간
+- `workspace/projects/`: 생성 프로젝트 작업 공간
 - 생성 프로젝트는 바깥 저장소 첫 커밋에서 제외하고 별도 Git 이력으로 유지 가능
 
 현재 확인된 특징:
@@ -360,7 +369,7 @@ cd workspace/app
 
 ## 개선 포인트
 
-- `workspace/app` 를 패키지/프로젝트 루트로 명확히 고정하고 테스트 실행 방법을 통일
+- `workspace/projects/<name>` 기준의 프로젝트 생성 정책을 더 명확히 일반화
 - `Simulation.run()` 의 출력 검증 추가
 - OpenAI 응답 스키마 검증 강화
 - 명령 허용 정책을 더 명시적으로 분리

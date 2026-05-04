@@ -6,8 +6,8 @@ from .tools import ensure_dir, run_cmd, safe_json_loads, write_file
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-WORKSPACE_APP_DIR = BASE_DIR / "workspace" / "app"
-ALLOWED_COMMANDS = {"git init"}
+PROJECTS_ROOT_DIR = BASE_DIR / "workspace" / "projects"
+DEFAULT_PROJECT_NAME = "app"
 
 
 def _normalize_relative_path(rel_path: str) -> str:
@@ -15,6 +15,10 @@ def _normalize_relative_path(rel_path: str) -> str:
     normalized = re.sub(r"^\./", "", normalized)
 
     prefixes = (
+        "workspace/projects/",
+        "workspace/projects",
+        "/workspace/projects/",
+        "/workspace/projects",
         "workspace/app/",
         "workspace/app",
         "/workspace/app/",
@@ -34,11 +38,42 @@ def _normalize_relative_path(rel_path: str) -> str:
     return normalized.strip("/")
 
 
+def _normalize_project_name(project_name: str) -> str:
+    normalized = str(project_name or "").strip().lower()
+    normalized = normalized.replace("\\", "/")
+    normalized = normalized.split("/")[-1]
+    normalized = re.sub(r"[^a-z0-9_-]+", "-", normalized)
+    normalized = re.sub(r"-{2,}", "-", normalized).strip("-_")
+    return normalized or DEFAULT_PROJECT_NAME
+
+
 def _normalize_command(command: str) -> str:
     normalized = str(command or "").strip()
-    if normalized.startswith("git init"):
-        return "git init"
-    return normalized
+    if normalized == "git init":
+        return normalized
+    if normalized == "git add .":
+        return normalized
+
+    commit_match = re.fullmatch(r'git commit -m "([^"\n]+)"', normalized)
+    if commit_match:
+        return normalized
+
+    return ""
+
+
+def _get_git_identity_env() -> dict[str, str]:
+    name = run_cmd("git config --get user.name", cwd=str(BASE_DIR)).strip()
+    email = run_cmd("git config --get user.email", cwd=str(BASE_DIR)).strip()
+
+    git_env = {}
+    if name:
+        git_env["GIT_AUTHOR_NAME"] = name
+        git_env["GIT_COMMITTER_NAME"] = name
+    if email:
+        git_env["GIT_AUTHOR_EMAIL"] = email
+        git_env["GIT_COMMITTER_EMAIL"] = email
+
+    return git_env
 
 
 def _normalize_plan(plan: dict) -> dict:
@@ -75,29 +110,29 @@ def _normalize_plan(plan: dict) -> dict:
     }
 
 
-def _apply_setup_plan(plan: dict) -> str:
+def _apply_setup_plan(plan: dict, project_dir: Path) -> str:
     normalized_plan = _normalize_plan(plan)
     created = []
+    git_env = _get_git_identity_env()
+
+    created.append(ensure_dir(str(project_dir)))
 
     for rel_dir in normalized_plan["directories"]:
-        target = WORKSPACE_APP_DIR / rel_dir
+        target = project_dir / rel_dir
         created.append(ensure_dir(str(target)))
 
     for file_spec in normalized_plan["files"]:
-        target = WORKSPACE_APP_DIR / file_spec["path"]
+        target = project_dir / file_spec["path"]
         created.append(write_file(str(target), file_spec["content"]))
 
     command_results = []
     for command in normalized_plan["commands"]:
-        if command not in ALLOWED_COMMANDS:
-            command_results.append(f"skipped disallowed command: {command}")
-            continue
-
-        output = run_cmd(command, cwd=str(WORKSPACE_APP_DIR)).strip()
+        output = run_cmd(command, cwd=str(project_dir), env=git_env).strip()
         command_results.append(f"$ {command}" if not output else f"$ {command}\n{output}")
 
     result_lines = [
-        f"workspace root: {WORKSPACE_APP_DIR}",
+        f"projects root: {PROJECTS_ROOT_DIR}",
+        f"project root: {project_dir}",
         "",
         "created:",
         *(created or ["nothing created"]),
@@ -109,24 +144,37 @@ def _apply_setup_plan(plan: dict) -> str:
     return "\n".join(result_lines)
 
 
+def _parse_init_project_name(raw_command: str) -> str:
+    _, _, remainder = str(raw_command or "").partition(" ")
+    if not remainder.strip():
+        return DEFAULT_PROJECT_NAME
+    return _normalize_project_name(remainder)
+
+
 def run(command: str):
-    normalized_command = str(command or "").strip().lower()
+    raw_command = str(command or "").strip()
+    normalized_command = raw_command.lower()
     parts = normalized_command.split()
 
     if not parts:
-        return "usage: /factory [init|status|help]"
+        return "usage: /factory [init <project-name>|status|help]"
 
     cmd = parts[0]
 
     if cmd == "help":
-        return "available commands: init, status, help"
+        return "available commands: init <project-name>, status, help"
 
     if cmd == "status":
-        return f"status: ok\nworkspace: {WORKSPACE_APP_DIR}"
+        return f"status: ok\nprojects root: {PROJECTS_ROOT_DIR}"
 
     if cmd == "init":
-        raw_plan = setup_agent("initialize a minimal Python simulation project")
+        project_name = _parse_init_project_name(raw_command)
+        project_dir = PROJECTS_ROOT_DIR / project_name
+        raw_plan = setup_agent(
+            project_name=project_name,
+            task="initialize a minimal Python simulation project",
+        )
         plan = safe_json_loads(raw_plan)
-        return _apply_setup_plan(plan)
+        return _apply_setup_plan(plan, project_dir)
 
     return f"unknown command: {cmd!r}"
