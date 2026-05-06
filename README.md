@@ -139,7 +139,8 @@ factory-agent-lab/
   - 승인된 제안을 실제 파일에 반영
 - `tester`
   - 적용 직후 최소 검증 실행
-  - 현재는 `.py` 에 `py_compile`, `.json` 에 JSON 파싱 검증 지원
+  - 현재는 `.py` 에 `py_compile`, `.json` 에 JSON 파싱, `.toml` 에 TOML 파싱, `.yml/.yaml` 에 YAML 파싱 검증 지원
+  - 프로젝트 `tests/` 가 있으면 `pytest` 또는 fallback runner 로 테스트도 함께 실행
 
 `orchestrator/tasks.py` 는 여전히 규칙 기반 dispatcher 역할을 하고, 요청 유형에 따라 고정 worker pipeline 을 선택합니다.
 
@@ -337,6 +338,7 @@ Starting Slack app in Socket Mode...
   - 분석 요청이면 `repo_analyst` 가 실제 저장소 파일을 읽는 read-only 분석 결과를 thread에 게시
   - 문서/선택된 텍스트 파일 업데이트 성격의 요청이면 `repo_analyst -> proposal_writer` 로 제안을 만들고 `Apply Proposed Update` 버튼으로 실제 파일 변경까지 이어질 수 있음
   - 적용 후에는 `applier -> tester` 순서로 반영과 최소 검증을 수행
+  - `tester` 는 파일 형식 검증 뒤, 프로젝트 `tests/` 가 있으면 테스트 실행까지 시도
   - 이후 thread 답장으로 추가 제약이나 질문을 이어갈 수 있음
 
 ### 7. Slack 없이 로컬에서 확인하는 방법

@@ -55,7 +55,8 @@
   - 승인된 제안을 실제 파일에 반영
 - `tester`
   - 적용 직후 최소 검증 실행
-  - 현재는 `.py` 에 `py_compile`, `.json` 에 파싱 검증
+  - 현재는 `.py` 에 `py_compile`, `.json` 에 JSON 파싱, `.toml` 에 TOML 파싱, `.yml/.yaml` 에 YAML 파싱 검증
+  - 프로젝트 `tests/` 가 있으면 `pytest` 또는 fallback runner 로 테스트 실행
 
 ## Safety
 
