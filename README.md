@@ -23,15 +23,10 @@ factory-agent-lab/
 ├── slack_app/
 │   └── app.py
 └── workspace/
-    ├── app/
-    │   ├── simulation/
-    │   │   └── core.py
-    │   └── tests/
-    │       └── test_core.py
     ├── projects/
-    ├── prompts/
+    │   └── amr-mini-sim/
     ├── runs/
-    └── scripts/
+    │   └── factory_sessions/
 ```
 
 ## 코드 분석
@@ -169,7 +164,7 @@ factory-agent-lab/
 
 ### 6. 실제 작업 공간
 
-현재 샘플 생성물은 `workspace/app` 아래에 있지만, 새 생성 프로젝트의 기본 대상은 `workspace/projects/<project-name>` 입니다.
+현재 실제 작업 대상은 `workspace/projects/<project-name>` 입니다.
 
 운영 의도:
 
@@ -177,31 +172,25 @@ factory-agent-lab/
 - `workspace/projects/<name>` 은 생성 결과물 또는 실험 프로젝트 이력 관리
 - 향후에는 `workspace/projects/<name>` 같은 구조로 확장 가능
 
-[workspace/app/simulation/core.py](/home/chinhyuntai/projects/factory-agent-lab/workspace/app/simulation/core.py) 는 매우 단순한 샘플 시뮬레이션 클래스입니다.
+[workspace/projects/amr-mini-sim](/home/chinhyuntai/projects/factory-agent-lab/workspace/projects/amr-mini-sim) 은 현재 남겨둔 대표 생성 프로젝트입니다.
 
-현재 구현:
+현재 확인되는 핵심 파일:
 
-- `Simulation.run()` 이 `"Simulation started"` 를 출력
-
-[workspace/app/tests/test_core.py](/home/chinhyuntai/projects/factory-agent-lab/workspace/app/tests/test_core.py) 는 기본 unittest 파일입니다.
-
-현재 테스트 특징:
-
-- `Simulation` 객체를 만들고 `run()` 호출
-- 출력값 검증은 하지 않음
-- 최소 smoke test 수준
+- [workspace/projects/amr-mini-sim/README.md](/home/chinhyuntai/projects/factory-agent-lab/workspace/projects/amr-mini-sim/README.md)
+- [workspace/projects/amr-mini-sim/amr_mini_sim/simulator.py](/home/chinhyuntai/projects/factory-agent-lab/workspace/projects/amr-mini-sim/amr_mini_sim/simulator.py)
+- [workspace/projects/amr-mini-sim/tests/test_simulator.py](/home/chinhyuntai/projects/factory-agent-lab/workspace/projects/amr-mini-sim/tests/test_simulator.py)
 
 ## 동작 흐름
 
-`/factory init demo-sim small indoor warehouse AMR simulator` 기준 전체 흐름은 아래와 같습니다.
+`/factory init amr-mini-sim small indoor warehouse AMR simulator` 기준 전체 흐름은 아래와 같습니다.
 
-1. Slack 사용자가 `/factory init demo-sim small indoor warehouse AMR simulator` 실행
+1. Slack 사용자가 `/factory init amr-mini-sim small indoor warehouse AMR simulator` 실행
 2. Slack 앱이 커맨드를 수신
-3. `orchestrator.main.run("init demo-sim small indoor warehouse AMR simulator")` 호출
-4. `setup_agent("demo-sim", "small indoor warehouse AMR simulator")` 실행
+3. `orchestrator.main.run("init amr-mini-sim small indoor warehouse AMR simulator")` 호출
+4. `setup_agent("amr-mini-sim", "small indoor warehouse AMR simulator")` 실행
 5. OpenAI가 JSON 계획 반환
 6. Orchestrator가 경로/명령을 정규화
-7. `workspace/projects/demo-sim` 아래에 디렉터리/파일 생성
+7. `workspace/projects/amr-mini-sim` 아래에 디렉터리/파일 생성
 8. 에이전트가 계획에 포함한 허용 Git 명령이 있으면 프로젝트 디렉터리에서 실행
 9. 생성 결과를 Slack 응답으로 반환
 
@@ -308,18 +297,16 @@ Starting Slack app in Socket Mode...
 ```text
 /factory help
 /factory status
-/factory init demo-sim
 /factory init amr-mini-sim small indoor warehouse AMR simulator with a 2D grid and A* path planning
-/factory task test_proj README 정리하고 테스트 구조 설명해줘
+/factory task amr-mini-sim 현재 중복되어 있는 코드를 정리해줘
 ```
 
 각 명령 설명:
 
 - `/factory help`: 지원 명령 목록 확인
 - `/factory status`: 오케스트레이터 상태, 프로젝트 루트, 현재 생성된 프로젝트 목록 확인
-- `/factory init demo-sim`: `workspace/projects/demo-sim` 아래에 기본 Python simulation 프로젝트 골격 생성
 - `/factory init amr-mini-sim ...`: 설명을 함께 전달해 도메인에 맞는 초기 프로젝트 골격 생성 시도
-- `/factory task test_proj ...`: `workspace/projects/test_proj` 내부를 대상으로 Slack thread 안에서 승인/답장 기반 task 세션 시작
+- `/factory task amr-mini-sim ...`: `workspace/projects/amr-mini-sim` 내부를 대상으로 Slack thread 안에서 승인/답장 기반 task 세션 시작
 
 예상 동작:
 
@@ -329,18 +316,14 @@ Starting Slack app in Socket Mode...
   - `status: ok`
   - `projects root: .../workspace/projects`
   - `projects:`
-  - `amr-mini-sim`, `demo-sim` 같은 현재 프로젝트 디렉터리 목록
-- `/factory init demo-sim`
-  - OpenAI가 생성한 계획에 따라 `workspace/projects/demo-sim` 아래 파일/디렉터리를 생성
-  - 에이전트 계획에 따라 `git init`, `git add .`, `git commit -m "..."` 를 실행할 수 있음
-  - 첫 커밋 시 바깥 저장소의 `user.name`, `user.email` 이 Git author/committer 환경변수로 전달됨
+  - 현재는 `amr-mini-sim` 같은 프로젝트 디렉터리 목록
 - `/factory init amr-mini-sim small indoor warehouse AMR simulator with a 2D grid and A* path planning`
   - 프로젝트 이름은 `amr-mini-sim`
   - 뒤의 설명 문자열 전체가 setup agent 프롬프트에 전달됨
   - 설명이 없으면 기본값 `initialize a minimal Python simulation project` 를 사용
-- `/factory task test_proj README 정리하고 테스트 구조 설명해줘`
+- `/factory task amr-mini-sim 현재 중복되어 있는 코드를 정리해줘`
   - channel에 task 세션 메시지를 생성
-  - 분석/적용 대상은 `workspace/projects/test_proj` 내부 파일로 제한
+  - 분석/적용 대상은 `workspace/projects/amr-mini-sim` 내부 파일로 제한
   - Approve / Cancel 버튼 제공
   - 승인 후 규칙 기반 dispatcher 가 worker pipeline 을 선택
   - 분석 요청이면 `repo_analyst` 가 실제 저장소 파일을 읽는 read-only 분석 결과를 thread에 게시
@@ -368,19 +351,11 @@ PY
 
 ### 8. 테스트 실행
 
-현재 테스트는 `PYTHONPATH` 설정이 필요합니다.
-
-방법 1:
+현재 생성 프로젝트 테스트는 프로젝트 루트에서 직접 실행하는 방식이 가장 단순합니다.
 
 ```bash
-PYTHONPATH=workspace/app ./.venv/bin/python -m unittest discover -s workspace/app/tests
-```
-
-방법 2:
-
-```bash
-cd workspace/app
-../../.venv/bin/python -m unittest discover -s tests
+cd workspace/projects/amr-mini-sim
+../../../.venv/bin/python -m unittest discover -s tests
 ```
 
 ## Docker
