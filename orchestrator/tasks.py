@@ -11,23 +11,9 @@ from .tools import ensure_dir, write_file
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+PROJECTS_DIR = BASE_DIR / "workspace" / "projects"
 SESSIONS_DIR = BASE_DIR / "workspace" / "runs" / "factory_sessions"
-READ_ONLY_CONTEXT_PATHS = [
-    BASE_DIR / "README.md",
-    BASE_DIR / "slack_app" / "app.py",
-    BASE_DIR / "orchestrator" / "main.py",
-    BASE_DIR / "orchestrator" / "agents.py",
-    BASE_DIR / "orchestrator" / "tasks.py",
-    BASE_DIR / "orchestrator" / "tools.py",
-]
-WRITABLE_TARGET_PATHS = [
-    BASE_DIR / "README.md",
-    *sorted((BASE_DIR / "docs").glob("*.md")),
-    *sorted((BASE_DIR / "orchestrator").glob("*.py")),
-    *sorted((BASE_DIR / "slack_app").glob("*.py")),
-    BASE_DIR / "docker" / "Dockerfile",
-    BASE_DIR / "docker" / "docker-compose.yml",
-]
+PROJECT_FILE_SUFFIXES = {".md", ".py", ".txt", ".yml", ".yaml", ".toml", ".json", ".ini"}
 
 
 def _utc_now_iso() -> str:
@@ -90,6 +76,18 @@ def _format_bullets(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
 
 
+def _normalize_project_name(project_name: str) -> str:
+    normalized = str(project_name or "").strip().lower().replace("\\", "/")
+    normalized = normalized.split("/")[-1]
+    normalized = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "-" for ch in normalized)
+    normalized = "-".join(part for part in normalized.split("-") if part)
+    return normalized
+
+
+def project_root(project_name: str) -> Path:
+    return PROJECTS_DIR / _normalize_project_name(project_name)
+
+
 def _looks_like_readme_request(text: str) -> bool:
     normalized = str(text or "").lower()
     keywords = ("readme", "문서", "설명", "업데이트", "정리")
@@ -137,25 +135,44 @@ def _load_context_files(paths: list[Path]) -> list[dict]:
     for path in paths:
         if not path.exists() or not path.is_file():
             continue
+        try:
+            relative_path = path.relative_to(BASE_DIR)
+        except ValueError:
+            relative_path = path.name
         context_files.append(
             {
-                "path": str(path.relative_to(BASE_DIR)),
+                "path": str(relative_path),
                 "content": path.read_text(encoding="utf-8"),
             }
         )
     return context_files
 
 
-def _writable_target_inventory() -> list[str]:
-    return [str(path.relative_to(BASE_DIR)) for path in WRITABLE_TARGET_PATHS if path.exists()]
+def _project_file_inventory(project_root_dir: Path) -> list[Path]:
+    if not project_root_dir.exists():
+        return []
+    files = []
+    for path in sorted(project_root_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        if ".git" in path.parts:
+            continue
+        if path.suffix.lower() not in PROJECT_FILE_SUFFIXES and path.name != "README.md":
+            continue
+        files.append(path)
+    return files
 
 
-def _resolve_writable_target(request_text: str) -> Path | None:
+def _writable_target_inventory(project_root_dir: Path) -> list[str]:
+    return [str(path.relative_to(project_root_dir)) for path in _project_file_inventory(project_root_dir)]
+
+
+def _resolve_writable_target(request_text: str, project_root_dir: Path) -> Path | None:
     normalized = str(request_text or "").lower()
-    available = [path for path in WRITABLE_TARGET_PATHS if path.exists()]
+    available = _project_file_inventory(project_root_dir)
 
     for path in available:
-        rel = str(path.relative_to(BASE_DIR)).lower()
+        rel = str(path.relative_to(project_root_dir)).lower()
         if rel in normalized:
             return path
 
@@ -168,21 +185,6 @@ def _resolve_writable_target(request_text: str) -> Path | None:
     if _looks_like_readme_request(normalized):
         for path in available:
             if path.name.lower() == "readme.md":
-                return path
-
-    if "docs" in normalized or "문서" in normalized:
-        for path in available:
-            if path.parent.name == "docs":
-                return path
-
-    if "slack" in normalized:
-        for path in available:
-            if path.parent.name == "slack_app":
-                return path
-
-    if "orchestrator" in normalized:
-        for path in available:
-            if path.parent.name == "orchestrator":
                 return path
 
     return None
@@ -204,8 +206,9 @@ def _fallback_execution_result(request: str) -> dict:
 
 
 def _build_file_proposal(session: dict, analysis: dict, target_path: Path) -> dict:
+    project_root_dir = Path(session["project_root"])
     current_content = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
-    relative_target = str(target_path.relative_to(BASE_DIR))
+    relative_target = str(target_path.relative_to(project_root_dir))
     proposal = propose_file_update(
         request=session["request"],
         history=session["history"],
@@ -230,19 +233,20 @@ def _build_file_proposal(session: dict, analysis: dict, target_path: Path) -> di
 
 
 def _execute_task(session: dict) -> dict:
+    project_root_dir = Path(session["project_root"])
     request = session["request"]
     latest_user_text = session["history"][-1]["text"] if session.get("history") else request
     effective_text = f"{request}\n{latest_user_text}"
 
     if _looks_like_repository_analysis_request(effective_text) or _looks_like_file_update_request(effective_text):
-        context_files = _load_context_files(READ_ONLY_CONTEXT_PATHS)
+        context_files = _load_context_files(_project_file_inventory(project_root_dir)[:20])
         analysis = analyze_repository_task(
             request=request,
             history=session["history"],
             context_files=context_files,
         )
         if _looks_like_file_update_request(effective_text):
-            target_path = _resolve_writable_target(effective_text)
+            target_path = _resolve_writable_target(effective_text, project_root_dir)
             if target_path:
                 session["proposal"] = _build_file_proposal(session, analysis, target_path)
         return analysis
@@ -255,14 +259,15 @@ def apply_task_proposal(session_id: str) -> dict | None:
     if not session:
         return None
 
+    project_root_dir = Path(session["project_root"])
     proposal = session.get("proposal") or {}
     target_path = proposal.get("target_path", "")
-    allowed_targets = set(_writable_target_inventory())
+    allowed_targets = set(_writable_target_inventory(project_root_dir))
     if target_path not in allowed_targets:
         return session
 
     proposed_content = proposal.get("proposed_content", "")
-    absolute_target = BASE_DIR / target_path
+    absolute_target = project_root_dir / target_path
     write_file(str(absolute_target), proposed_content)
     session["status"] = "awaiting_reply"
     session["applied_change"] = {
@@ -311,6 +316,7 @@ def build_task_blocks(session: dict) -> list[dict]:
                     f"*Factory Task Session*\n"
                     f"*Session*: `{session['session_id']}`\n"
                     f"*Status*: {status_label}\n"
+                    f"*Project*: `{session['project_name']}`\n"
                     f"*Request*: {session['request']}"
                 ),
             },
@@ -404,21 +410,30 @@ def build_task_blocks(session: dict) -> list[dict]:
 
 
 def build_task_text(session: dict) -> str:
-    return f"Factory task session {session['session_id']}: {session['request']}"
+    return f"Factory task session {session['session_id']} [{session['project_name']}]: {session['request']}"
 
 
-def start_task_session(request: str, channel_id: str, user_id: str) -> dict:
+def start_task_session(project_name: str, request: str, channel_id: str, user_id: str) -> dict:
+    normalized_project_name = _normalize_project_name(project_name)
+    root = project_root(normalized_project_name)
+    inventory = _writable_target_inventory(root)
     plan = plan_task_session(request=request, history=[])
     session = {
         "session_id": uuid.uuid4().hex[:10],
         "channel_id": channel_id,
         "user_id": user_id,
+        "project_name": normalized_project_name,
+        "project_root": str(root),
         "request": request,
         "status": "awaiting_approval",
         "thread_ts": None,
         "created_at": _utc_now_iso(),
         "updated_at": _utc_now_iso(),
-        "history": [_new_history_entry("user", request)],
+        "history": [
+            _new_history_entry("system", f"project_root: {root}"),
+            _new_history_entry("system", f"project_inventory: {', '.join(inventory)}"),
+            _new_history_entry("user", request),
+        ],
         "plan": plan,
     }
     return save_session(session)

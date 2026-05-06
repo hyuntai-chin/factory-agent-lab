@@ -14,6 +14,7 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
 from orchestrator.main import run
+from orchestrator.tasks import project_root
 from orchestrator.tasks import (
     add_task_reply,
     apply_task_proposal,
@@ -116,12 +117,22 @@ def handle_command(ack, respond, command, logger, client):
     try:
         lowered = text.lower()
         if lowered == "task" or lowered.startswith("task "):
-            request = text[4:].strip()
-            if not request:
-                respond("Usage: /factory task <request>")
+            remainder = text[4:].strip()
+            if not remainder:
+                respond("Usage: /factory task <project-name> <request>")
+                return
+            parts = remainder.split(maxsplit=1)
+            if len(parts) < 2:
+                respond("Usage: /factory task <project-name> <request>")
+                return
+            project_name, request = parts[0], parts[1].strip()
+            target_root = project_root(project_name)
+            if not target_root.exists():
+                respond(f"Project not found: `{project_name}`. Expected path: `{target_root}`")
                 return
 
             session = start_task_session(
+                project_name=project_name,
                 request=request,
                 channel_id=command["channel_id"],
                 user_id=command["user_id"],

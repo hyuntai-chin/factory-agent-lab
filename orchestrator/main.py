@@ -157,12 +157,12 @@ def run(command: str):
     parts = normalized_command.split()
 
     if not parts:
-        return "usage: /factory [init <project-name>|task <request>|status|help]"
+        return "usage: /factory [init <project-name>|task <project-name> <request>|status|help]"
 
     cmd = parts[0]
 
     if cmd == "help":
-        return "available commands: init <project-name>, task <request>, status, help"
+        return "available commands: init <project-name>, task <project-name> <request>, status, help"
 
     if cmd == "status":
         return f"status: ok\nprojects root: {PROJECTS_ROOT_DIR}"
