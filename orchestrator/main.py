@@ -8,6 +8,7 @@ from .tools import ensure_dir, run_cmd, safe_json_loads, write_file
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECTS_ROOT_DIR = BASE_DIR / "workspace" / "projects"
 DEFAULT_PROJECT_NAME = "app"
+DEFAULT_INIT_TASK = "initialize a minimal Python simulation project"
 
 
 def _normalize_relative_path(rel_path: str) -> str:
@@ -144,11 +145,20 @@ def _apply_setup_plan(plan: dict, project_dir: Path) -> str:
     return "\n".join(result_lines)
 
 
-def _parse_init_project_name(raw_command: str) -> str:
-    _, _, remainder = str(raw_command or "").partition(" ")
-    if not remainder.strip():
-        return DEFAULT_PROJECT_NAME
-    return _normalize_project_name(remainder)
+def _parse_init_args(raw_command: str) -> tuple[str, str]:
+    parts = str(raw_command or "").strip().split(maxsplit=2)
+    if len(parts) < 2:
+        return DEFAULT_PROJECT_NAME, DEFAULT_INIT_TASK
+
+    project_name = _normalize_project_name(parts[1])
+    description = parts[2].strip() if len(parts) > 2 else ""
+    return project_name, description or DEFAULT_INIT_TASK
+
+
+def _list_projects() -> list[str]:
+    if not PROJECTS_ROOT_DIR.exists():
+        return []
+    return sorted(path.name for path in PROJECTS_ROOT_DIR.iterdir() if path.is_dir())
 
 
 def run(command: str):
@@ -157,22 +167,31 @@ def run(command: str):
     parts = normalized_command.split()
 
     if not parts:
-        return "usage: /factory [init <project-name>|task <project-name> <request>|status|help]"
+        return "usage: /factory [init <project-name> [description]|task <project-name> <request>|status|help]"
 
     cmd = parts[0]
 
     if cmd == "help":
-        return "available commands: init <project-name>, task <project-name> <request>, status, help"
+        return "available commands: init <project-name> [description], task <project-name> <request>, status, help"
 
     if cmd == "status":
-        return f"status: ok\nprojects root: {PROJECTS_ROOT_DIR}"
+        projects = _list_projects()
+        project_lines = projects or ["(none)"]
+        return "\n".join(
+            [
+                "status: ok",
+                f"projects root: {PROJECTS_ROOT_DIR}",
+                "projects:",
+                *project_lines,
+            ]
+        )
 
     if cmd == "init":
-        project_name = _parse_init_project_name(raw_command)
+        project_name, init_task = _parse_init_args(raw_command)
         project_dir = PROJECTS_ROOT_DIR / project_name
         raw_plan = setup_agent(
             project_name=project_name,
-            task="initialize a minimal Python simulation project",
+            task=init_task,
         )
         plan = safe_json_loads(raw_plan)
         return _apply_setup_plan(plan, project_dir)

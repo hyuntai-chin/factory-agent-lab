@@ -62,7 +62,7 @@ factory-agent-lab/
 
 핵심 기능:
 
-- `/factory help`, `/factory status`, `/factory init <project-name>` 처리
+- `/factory help`, `/factory status`, `/factory init <project-name> [description]` 처리
 - OpenAI가 반환한 JSON 계획을 정규화
 - 생성 대상 경로를 `workspace/projects/<project-name>` 내부로 제한
 - 허용된 명령만 실행
@@ -90,7 +90,7 @@ factory-agent-lab/
 
 - `help`: 사용 가능한 명령 목록 반환
 - `status`: 워크스페이스 경로와 상태 반환
-- `init <project-name>`: OpenAI에 최소 Python simulation 프로젝트 스켈레톤 생성 계획 요청 후 반영
+- `init <project-name> [description]`: OpenAI에 프로젝트 설명을 포함한 초기 스켈레톤 생성 계획 요청 후 반영
 - `task <project-name> <request>`: 선택한 프로젝트 내부를 대상으로 Slack thread 기반 상호작용 세션 시작
 
 ### 3. OpenAI 호출 계층
@@ -193,12 +193,12 @@ factory-agent-lab/
 
 ## 동작 흐름
 
-`/factory init demo-sim` 기준 전체 흐름은 아래와 같습니다.
+`/factory init demo-sim small indoor warehouse AMR simulator` 기준 전체 흐름은 아래와 같습니다.
 
-1. Slack 사용자가 `/factory init demo-sim` 실행
+1. Slack 사용자가 `/factory init demo-sim small indoor warehouse AMR simulator` 실행
 2. Slack 앱이 커맨드를 수신
-3. `orchestrator.main.run("init demo-sim")` 호출
-4. `setup_agent("demo-sim", "initialize a minimal Python simulation project")` 실행
+3. `orchestrator.main.run("init demo-sim small indoor warehouse AMR simulator")` 호출
+4. `setup_agent("demo-sim", "small indoor warehouse AMR simulator")` 실행
 5. OpenAI가 JSON 계획 반환
 6. Orchestrator가 경로/명령을 정규화
 7. `workspace/projects/demo-sim` 아래에 디렉터리/파일 생성
@@ -301,7 +301,7 @@ Starting Slack app in Socket Mode...
 
 - 프로세스가 꺼져 있으면 Slack 명령에 응답하지 않음
 - `SLACK_BOT_TOKEN` 또는 `SLACK_APP_TOKEN` 이 없으면 앱 시작 시 예외 발생
-- `OPENAI_API_KEY` 가 없으면 현재 구조상 Slack 앱 import 단계에서 실패할 수 있어 `/factory help`, `/factory status`, `/factory init <project-name>`, `/factory task <project-name> <request>` 모두 사용 불가
+- `OPENAI_API_KEY` 가 없으면 현재 구조상 Slack 앱 import 단계에서 실패할 수 있어 `/factory help`, `/factory status`, `/factory init <project-name> [description]`, `/factory task <project-name> <request>` 모두 사용 불가
 
 ### 6. Slack 명령 사용
 
@@ -309,27 +309,35 @@ Starting Slack app in Socket Mode...
 /factory help
 /factory status
 /factory init demo-sim
+/factory init amr-mini-sim small indoor warehouse AMR simulator with a 2D grid and A* path planning
 /factory task test_proj README 정리하고 테스트 구조 설명해줘
 ```
 
 각 명령 설명:
 
 - `/factory help`: 지원 명령 목록 확인
-- `/factory status`: 오케스트레이터 상태와 프로젝트 루트 위치 확인
-- `/factory init demo-sim`: `workspace/projects/demo-sim` 아래에 최소 Python simulation 프로젝트 골격 생성
+- `/factory status`: 오케스트레이터 상태, 프로젝트 루트, 현재 생성된 프로젝트 목록 확인
+- `/factory init demo-sim`: `workspace/projects/demo-sim` 아래에 기본 Python simulation 프로젝트 골격 생성
+- `/factory init amr-mini-sim ...`: 설명을 함께 전달해 도메인에 맞는 초기 프로젝트 골격 생성 시도
 - `/factory task test_proj ...`: `workspace/projects/test_proj` 내부를 대상으로 Slack thread 안에서 승인/답장 기반 task 세션 시작
 
 예상 동작:
 
 - `/factory help`
-  - `available commands: init <project-name>, task <project-name> <request>, status, help`
+  - `available commands: init <project-name> [description], task <project-name> <request>, status, help`
 - `/factory status`
   - `status: ok`
   - `projects root: .../workspace/projects`
+  - `projects:`
+  - `amr-mini-sim`, `demo-sim` 같은 현재 프로젝트 디렉터리 목록
 - `/factory init demo-sim`
   - OpenAI가 생성한 계획에 따라 `workspace/projects/demo-sim` 아래 파일/디렉터리를 생성
   - 에이전트 계획에 따라 `git init`, `git add .`, `git commit -m "..."` 를 실행할 수 있음
   - 첫 커밋 시 바깥 저장소의 `user.name`, `user.email` 이 Git author/committer 환경변수로 전달됨
+- `/factory init amr-mini-sim small indoor warehouse AMR simulator with a 2D grid and A* path planning`
+  - 프로젝트 이름은 `amr-mini-sim`
+  - 뒤의 설명 문자열 전체가 setup agent 프롬프트에 전달됨
+  - 설명이 없으면 기본값 `initialize a minimal Python simulation project` 를 사용
 - `/factory task test_proj README 정리하고 테스트 구조 설명해줘`
   - channel에 task 세션 메시지를 생성
   - 분석/적용 대상은 `workspace/projects/test_proj` 내부 파일로 제한
