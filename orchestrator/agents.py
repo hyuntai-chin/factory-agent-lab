@@ -203,3 +203,66 @@ Rules:
         )
 
     return json.loads(response.choices[0].message.content)
+
+
+def propose_readme_update(
+    request: str,
+    history: list[dict],
+    current_readme: str,
+    analysis: dict,
+) -> dict:
+    history_lines = []
+    for item in history[-8:]:
+        role = item.get("role", "unknown")
+        text = item.get("text", "")
+        history_lines.append(f"{role}: {text}")
+
+    prompt = f"""
+You are preparing a README update proposal for a Slack task.
+
+Return ONLY valid JSON.
+Do not include markdown fences.
+Do not include explanations outside JSON.
+
+Primary request:
+{request}
+
+Recent conversation history:
+{chr(10).join(history_lines) if history_lines else "(none)"}
+
+Current README:
+{current_readme}
+
+Analysis result:
+{json.dumps(analysis, ensure_ascii=False, indent=2)}
+
+Return this exact schema:
+{{
+  "summary": "short Korean summary of the proposed README update",
+  "reasons": ["reason 1", "reason 2"],
+  "proposed_content": "full README markdown content"
+}}
+
+Rules:
+- Write all fields in Korean except the README content itself, which can keep existing language and style.
+- Update the README concretely based on the analysis.
+- Keep the existing structure when possible instead of rewriting everything unnecessarily.
+- `proposed_content` must contain the full updated README content, not a diff.
+"""
+
+    response = client.chat.completions.create(
+        model="gpt-4.1-mini",
+        response_format={"type": "json_object"},
+        messages=[{"role": "user", "content": prompt}],
+    )
+
+    usage = response.usage
+    if usage:
+        logger.info(
+            "openai readme_proposal prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            getattr(usage, "prompt_tokens", None),
+            getattr(usage, "completion_tokens", None),
+            getattr(usage, "total_tokens", None),
+        )
+
+    return json.loads(response.choices[0].message.content)

@@ -308,6 +308,7 @@ Starting Slack app in Socket Mode...
   - channel에 task 세션 메시지를 생성
   - Approve / Cancel 버튼 제공
   - 승인 후 실제 저장소 파일을 읽는 read-only 분석 결과를 thread에 게시
+  - README 업데이트 성격의 요청이면 `Apply README Update` 버튼으로 실제 `README.md` 변경까지 이어질 수 있음
   - 이후 thread 답장으로 추가 제약이나 질문을 이어갈 수 있음
 
 ### 7. Slack 없이 로컬에서 확인하는 방법
@@ -377,6 +378,7 @@ cd workspace/app
 - `init` 기능은 모델 응답 품질에 의존합니다.
 - `task` 기능은 Slack 상호작용 루프와 세션 저장을 제공하지만, 아직 실제 코드 수정 실행까지는 연결되지 않았습니다.
 - 현재 `task` 실행은 README/문서 성격의 read-only 분석 요청을 우선 지원합니다.
+- 현재 실제 파일 쓰기 경로는 `README.md` 에 대한 제한된 적용만 지원합니다.
 - 테스트는 최소 수준입니다.
 - Slack 앱과 Docker 환경의 의존성 정의가 완전히 일치하지 않습니다.
 

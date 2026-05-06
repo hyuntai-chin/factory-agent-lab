@@ -16,6 +16,7 @@ from slack_sdk.errors import SlackApiError
 from orchestrator.main import run
 from orchestrator.tasks import (
     add_task_reply,
+    apply_task_proposal,
     approve_task_session,
     attach_thread,
     build_task_blocks,
@@ -74,6 +75,9 @@ def _post_task_thread_reply(client, channel_id: str, thread_ts: str, session: di
         "\n".join(f"- {item}" for item in execution.get("recommended_changes", [])) or "- 없음"
     )
     follow_up_question = execution.get("follow_up_question", "") or "- 없음"
+    proposal = session.get("proposal") or {}
+    proposal_summary = proposal.get("summary", "")
+    proposal_reasons = "\n".join(f"- {item}" for item in proposal.get("reasons", [])) or "- 없음"
 
     client.chat_postMessage(
         channel=channel_id,
@@ -89,6 +93,11 @@ def _post_task_thread_reply(client, channel_id: str, thread_ts: str, session: di
                         f"*Findings*\n{findings}\n\n"
                         f"*Recommended Changes*\n{recommended_changes}\n\n"
                         f"*Follow-up Question*\n{follow_up_question}"
+                        + (
+                            f"\n\n*README Proposal*\n{proposal_summary}\n\n*Proposal Reasons*\n{proposal_reasons}"
+                            if proposal_summary
+                            else ""
+                        )
                     ),
                 },
             }
@@ -180,6 +189,23 @@ def handle_task_cancel(ack, body, client, logger):
         )
     except Exception:
         logger.exception("Task cancellation failed")
+
+
+@app.action("factory_task_apply_proposal")
+def handle_task_apply_proposal(ack, body, client, logger):
+    ack()
+    session_id = body["actions"][0]["value"]
+
+    try:
+        session = apply_task_proposal(session_id)
+        if not session:
+            return
+        channel_id = body["channel"]["id"]
+        message_ts = body["message"]["ts"]
+        _render_task_update(client, channel_id, message_ts, session)
+        _post_task_thread_reply(client, channel_id, message_ts, session)
+    except Exception:
+        logger.exception("Task proposal apply failed")
 
 
 @app.event("message")

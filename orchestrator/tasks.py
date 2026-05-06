@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import difflib
 import json
 from pathlib import Path
 import uuid
 
-from .agents import analyze_repository_task, plan_task_session
-from .tools import ensure_dir
+from .agents import analyze_repository_task, plan_task_session, propose_readme_update
+from .tools import ensure_dir, write_file
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -19,6 +20,7 @@ READ_ONLY_CONTEXT_PATHS = [
     BASE_DIR / "orchestrator" / "tasks.py",
     BASE_DIR / "orchestrator" / "tools.py",
 ]
+README_PATH = BASE_DIR / "README.md"
 
 
 def _utc_now_iso() -> str:
@@ -87,6 +89,12 @@ def _looks_like_readme_request(text: str) -> bool:
     return "readme" in normalized or any(keyword in normalized for keyword in keywords)
 
 
+def _looks_like_readme_update_request(text: str) -> bool:
+    normalized = str(text or "").lower()
+    keywords = ("update", "fix", "revise", "edit", "수정", "업데이트", "고쳐", "정리", "개선")
+    return _looks_like_readme_request(normalized) and any(keyword in normalized for keyword in keywords)
+
+
 def _looks_like_repository_analysis_request(text: str) -> bool:
     normalized = str(text or "").lower()
     keywords = (
@@ -140,6 +148,30 @@ def _fallback_execution_result(request: str) -> dict:
     }
 
 
+def _build_readme_proposal(session: dict, analysis: dict) -> dict:
+    current_readme = README_PATH.read_text(encoding="utf-8") if README_PATH.exists() else ""
+    proposal = propose_readme_update(
+        request=session["request"],
+        history=session["history"],
+        current_readme=current_readme,
+        analysis=analysis,
+    )
+
+    proposed_content = proposal.get("proposed_content", "")
+    diff_lines = list(
+        difflib.unified_diff(
+            current_readme.splitlines(),
+            proposed_content.splitlines(),
+            fromfile="README.md",
+            tofile="README.md",
+            lineterm="",
+        )
+    )
+    proposal["target_path"] = "README.md"
+    proposal["diff_preview"] = "\n".join(diff_lines[:80]) if diff_lines else "(no diff)"
+    return proposal
+
+
 def _execute_task(session: dict) -> dict:
     request = session["request"]
     latest_user_text = session["history"][-1]["text"] if session.get("history") else request
@@ -147,13 +179,43 @@ def _execute_task(session: dict) -> dict:
 
     if _looks_like_repository_analysis_request(effective_text):
         context_files = _load_context_files(READ_ONLY_CONTEXT_PATHS)
-        return analyze_repository_task(
+        analysis = analyze_repository_task(
             request=request,
             history=session["history"],
             context_files=context_files,
         )
+        if _looks_like_readme_update_request(effective_text):
+            session["proposal"] = _build_readme_proposal(session, analysis)
+        return analysis
 
     return _fallback_execution_result(request)
+
+
+def apply_task_proposal(session_id: str) -> dict | None:
+    session = load_session(session_id)
+    if not session:
+        return None
+
+    proposal = session.get("proposal") or {}
+    if proposal.get("target_path") != "README.md":
+        return session
+
+    proposed_content = proposal.get("proposed_content", "")
+    write_file(str(README_PATH), proposed_content)
+    session["status"] = "awaiting_reply"
+    session["applied_change"] = {
+        "target_path": "README.md",
+        "applied_at": _utc_now_iso(),
+        "summary": proposal.get("summary", "README 업데이트 적용 완료"),
+    }
+    session["history"].append(_new_history_entry("assistant", "Applied README proposal."))
+    session["execution"] = {
+        "summary": "README.md 변경을 실제로 적용했습니다.",
+        "findings": ["제안된 README 변경 내용을 저장소에 반영했습니다."],
+        "recommended_changes": ["필요하면 이어서 검토 후 추가 수정이나 테스트를 진행할 수 있습니다."],
+        "follow_up_question": "",
+    }
+    return save_session(session)
 
 
 def build_task_blocks(session: dict) -> list[dict]:
@@ -164,6 +226,7 @@ def build_task_blocks(session: dict) -> list[dict]:
 
     status_map = {
         "awaiting_approval": "승인 대기",
+        "awaiting_apply_approval": "적용 승인 대기",
         "awaiting_reply": "답변 대기",
         "running": "실행 중",
         "approved": "승인됨",
@@ -172,6 +235,10 @@ def build_task_blocks(session: dict) -> list[dict]:
     status_label = status_map.get(session.get("status"), session.get("status", "unknown"))
     execution = session.get("execution") or {}
     execution_summary = execution.get("summary", "")
+    proposal = session.get("proposal") or {}
+    proposal_summary = proposal.get("summary", "")
+    proposal_reasons = _format_bullets(proposal.get("reasons", []))
+    diff_preview = proposal.get("diff_preview", "")
 
     blocks = [
         {
@@ -210,6 +277,21 @@ def build_task_blocks(session: dict) -> list[dict]:
             }
         )
 
+    if proposal_summary:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": (
+                        f"*README Proposal*\n{proposal_summary}\n\n"
+                        f"*Reasons*\n{proposal_reasons}\n\n"
+                        f"*Diff Preview*\n```{diff_preview[:2800]}```"
+                    ),
+                },
+            }
+        )
+
     if session.get("status") == "awaiting_approval":
         blocks.append(
             {
@@ -220,6 +302,28 @@ def build_task_blocks(session: dict) -> list[dict]:
                         "text": {"type": "plain_text", "text": "Approve"},
                         "style": "primary",
                         "action_id": "factory_task_approve",
+                        "value": session["session_id"],
+                    },
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Cancel"},
+                        "style": "danger",
+                        "action_id": "factory_task_cancel",
+                        "value": session["session_id"],
+                    },
+                ],
+            }
+        )
+    elif session.get("status") == "awaiting_apply_approval":
+        blocks.append(
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Apply README Update"},
+                        "style": "primary",
+                        "action_id": "factory_task_apply_proposal",
                         "value": session["session_id"],
                     },
                     {
@@ -277,7 +381,7 @@ def approve_task_session(session_id: str) -> dict | None:
     ).strip()
     session = save_session(session)
     session["execution"] = _execute_task(session)
-    session["status"] = "awaiting_reply"
+    session["status"] = "awaiting_apply_approval" if session.get("proposal") else "awaiting_reply"
     return save_session(session)
 
 
@@ -296,11 +400,12 @@ def add_task_reply(session_id: str, text: str) -> dict | None:
         return session
 
     session["history"].append(_new_history_entry("user", text))
+    session.pop("proposal", None)
     updated_plan = plan_task_session(
         request=session["request"],
         history=session["history"],
     )
     session["plan"] = updated_plan
     session["execution"] = _execute_task(session)
-    session["status"] = "awaiting_reply"
+    session["status"] = "awaiting_apply_approval" if session.get("proposal") else "awaiting_reply"
     return save_session(session)
