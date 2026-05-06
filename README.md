@@ -45,13 +45,15 @@ factory-agent-lab/
 - `/factory` 슬래시 커맨드 등록
 - 커맨드 텍스트를 `orchestrator.main.run()` 에 전달
 - 결과 문자열을 Slack 응답으로 반환
+- `/factory task ...` 는 별도 task 세션 생성 후 thread 기반으로 이어감
 
 핵심 흐름:
 
 1. 사용자가 Slack에서 `/factory status` 같은 명령 실행
 2. `handle_command()` 가 텍스트를 읽음
-3. `run(text)` 호출
-4. 반환 결과를 Slack 메시지로 응답
+3. 일반 명령은 `run(text)` 호출
+4. `task` 명령은 channel 메시지와 thread 세션 생성
+5. 버튼 클릭과 thread 답장으로 후속 상호작용
 
 ### 2. Orchestrator 계층
 
@@ -63,6 +65,7 @@ factory-agent-lab/
 - OpenAI가 반환한 JSON 계획을 정규화
 - 생성 대상 경로를 `workspace/projects/<project-name>` 내부로 제한
 - 허용된 명령만 실행
+- Slack task 세션은 `orchestrator/tasks.py` 에서 별도 관리
 
 주요 내부 함수:
 
@@ -87,6 +90,7 @@ factory-agent-lab/
 - `help`: 사용 가능한 명령 목록 반환
 - `status`: 워크스페이스 경로와 상태 반환
 - `init <project-name>`: OpenAI에 최소 Python simulation 프로젝트 스켈레톤 생성 계획 요청 후 반영
+- `task <request>`: Slack thread 기반 상호작용 세션 시작
 
 ### 3. OpenAI 호출 계층
 
@@ -271,7 +275,7 @@ Starting Slack app in Socket Mode...
 
 - 프로세스가 꺼져 있으면 Slack 명령에 응답하지 않음
 - `SLACK_BOT_TOKEN` 또는 `SLACK_APP_TOKEN` 이 없으면 앱 시작 시 예외 발생
-- `OPENAI_API_KEY` 가 없으면 현재 구조상 Slack 앱 import 단계에서 실패할 수 있어 `/factory help`, `/factory status`, `/factory init <project-name>` 모두 사용 불가
+- `OPENAI_API_KEY` 가 없으면 현재 구조상 Slack 앱 import 단계에서 실패할 수 있어 `/factory help`, `/factory status`, `/factory init <project-name>`, `/factory task <request>` 모두 사용 불가
 
 ### 6. Slack 명령 사용
 
@@ -279,6 +283,7 @@ Starting Slack app in Socket Mode...
 /factory help
 /factory status
 /factory init demo-sim
+/factory task README 정리하고 테스트 구조 설명해줘
 ```
 
 각 명령 설명:
@@ -286,11 +291,12 @@ Starting Slack app in Socket Mode...
 - `/factory help`: 지원 명령 목록 확인
 - `/factory status`: 오케스트레이터 상태와 프로젝트 루트 위치 확인
 - `/factory init demo-sim`: `workspace/projects/demo-sim` 아래에 최소 Python simulation 프로젝트 골격 생성
+- `/factory task ...`: Slack thread 안에서 승인/답장 기반 task 세션 시작
 
 예상 동작:
 
 - `/factory help`
-  - `available commands: init <project-name>, status, help`
+  - `available commands: init <project-name>, task <request>, status, help`
 - `/factory status`
   - `status: ok`
   - `projects root: .../workspace/projects`
@@ -298,6 +304,11 @@ Starting Slack app in Socket Mode...
   - OpenAI가 생성한 계획에 따라 `workspace/projects/demo-sim` 아래 파일/디렉터리를 생성
   - 에이전트 계획에 따라 `git init`, `git add .`, `git commit -m "..."` 를 실행할 수 있음
   - 첫 커밋 시 바깥 저장소의 `user.name`, `user.email` 이 Git author/committer 환경변수로 전달됨
+- `/factory task README 정리하고 테스트 구조 설명해줘`
+  - channel에 task 세션 메시지를 생성
+  - Approve / Cancel 버튼 제공
+  - 승인 후 실제 저장소 파일을 읽는 read-only 분석 결과를 thread에 게시
+  - 이후 thread 답장으로 추가 제약이나 질문을 이어갈 수 있음
 
 ### 7. Slack 없이 로컬에서 확인하는 방법
 
@@ -364,6 +375,8 @@ cd workspace/app
 - 구조는 단순하고 읽기 쉽습니다.
 - 경로 정규화와 명령 화이트리스트가 있어 비교적 안전하게 제한합니다.
 - `init` 기능은 모델 응답 품질에 의존합니다.
+- `task` 기능은 Slack 상호작용 루프와 세션 저장을 제공하지만, 아직 실제 코드 수정 실행까지는 연결되지 않았습니다.
+- 현재 `task` 실행은 README/문서 성격의 read-only 분석 요청을 우선 지원합니다.
 - 테스트는 최소 수준입니다.
 - Slack 앱과 Docker 환경의 의존성 정의가 완전히 일치하지 않습니다.
 
