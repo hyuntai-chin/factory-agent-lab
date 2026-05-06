@@ -78,6 +78,7 @@ def _post_task_thread_reply(client, channel_id: str, thread_ts: str, session: di
     proposal = session.get("proposal") or {}
     proposal_summary = proposal.get("summary", "")
     proposal_reasons = "\n".join(f"- {item}" for item in proposal.get("reasons", [])) or "- 없음"
+    proposal_target = proposal.get("target_path", "")
 
     client.chat_postMessage(
         channel=channel_id,
@@ -94,7 +95,7 @@ def _post_task_thread_reply(client, channel_id: str, thread_ts: str, session: di
                         f"*Recommended Changes*\n{recommended_changes}\n\n"
                         f"*Follow-up Question*\n{follow_up_question}"
                         + (
-                            f"\n\n*README Proposal*\n{proposal_summary}\n\n*Proposal Reasons*\n{proposal_reasons}"
+                            f"\n\n*File Proposal*\n{proposal_summary}\n\n*Proposal Target*\n`{proposal_target}`\n\n*Proposal Reasons*\n{proposal_reasons}"
                             if proposal_summary
                             else ""
                         )

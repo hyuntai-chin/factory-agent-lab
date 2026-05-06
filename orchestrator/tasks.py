@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import uuid
 
-from .agents import analyze_repository_task, plan_task_session, propose_readme_update
+from .agents import analyze_repository_task, plan_task_session, propose_file_update
 from .tools import ensure_dir, write_file
 
 
@@ -20,7 +20,14 @@ READ_ONLY_CONTEXT_PATHS = [
     BASE_DIR / "orchestrator" / "tasks.py",
     BASE_DIR / "orchestrator" / "tools.py",
 ]
-README_PATH = BASE_DIR / "README.md"
+WRITABLE_TARGET_PATHS = [
+    BASE_DIR / "README.md",
+    *sorted((BASE_DIR / "docs").glob("*.md")),
+    *sorted((BASE_DIR / "orchestrator").glob("*.py")),
+    *sorted((BASE_DIR / "slack_app").glob("*.py")),
+    BASE_DIR / "docker" / "Dockerfile",
+    BASE_DIR / "docker" / "docker-compose.yml",
+]
 
 
 def _utc_now_iso() -> str:
@@ -95,6 +102,12 @@ def _looks_like_readme_update_request(text: str) -> bool:
     return _looks_like_readme_request(normalized) and any(keyword in normalized for keyword in keywords)
 
 
+def _looks_like_file_update_request(text: str) -> bool:
+    normalized = str(text or "").lower()
+    keywords = ("update", "fix", "revise", "edit", "modify", "patch", "수정", "업데이트", "고쳐", "개선", "반영", "적용")
+    return any(keyword in normalized for keyword in keywords)
+
+
 def _looks_like_repository_analysis_request(text: str) -> bool:
     normalized = str(text or "").lower()
     keywords = (
@@ -133,6 +146,48 @@ def _load_context_files(paths: list[Path]) -> list[dict]:
     return context_files
 
 
+def _writable_target_inventory() -> list[str]:
+    return [str(path.relative_to(BASE_DIR)) for path in WRITABLE_TARGET_PATHS if path.exists()]
+
+
+def _resolve_writable_target(request_text: str) -> Path | None:
+    normalized = str(request_text or "").lower()
+    available = [path for path in WRITABLE_TARGET_PATHS if path.exists()]
+
+    for path in available:
+        rel = str(path.relative_to(BASE_DIR)).lower()
+        if rel in normalized:
+            return path
+
+    for path in available:
+        name = path.name.lower()
+        stem = path.stem.lower()
+        if name in normalized or stem in normalized:
+            return path
+
+    if _looks_like_readme_request(normalized):
+        for path in available:
+            if path.name.lower() == "readme.md":
+                return path
+
+    if "docs" in normalized or "문서" in normalized:
+        for path in available:
+            if path.parent.name == "docs":
+                return path
+
+    if "slack" in normalized:
+        for path in available:
+            if path.parent.name == "slack_app":
+                return path
+
+    if "orchestrator" in normalized:
+        for path in available:
+            if path.parent.name == "orchestrator":
+                return path
+
+    return None
+
+
 def _fallback_execution_result(request: str) -> dict:
     return {
         "summary": f"현재 요청은 planning 단계까지 지원합니다: {request}",
@@ -148,26 +203,28 @@ def _fallback_execution_result(request: str) -> dict:
     }
 
 
-def _build_readme_proposal(session: dict, analysis: dict) -> dict:
-    current_readme = README_PATH.read_text(encoding="utf-8") if README_PATH.exists() else ""
-    proposal = propose_readme_update(
+def _build_file_proposal(session: dict, analysis: dict, target_path: Path) -> dict:
+    current_content = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
+    relative_target = str(target_path.relative_to(BASE_DIR))
+    proposal = propose_file_update(
         request=session["request"],
         history=session["history"],
-        current_readme=current_readme,
+        target_path=relative_target,
+        current_content=current_content,
         analysis=analysis,
     )
 
     proposed_content = proposal.get("proposed_content", "")
     diff_lines = list(
         difflib.unified_diff(
-            current_readme.splitlines(),
+            current_content.splitlines(),
             proposed_content.splitlines(),
-            fromfile="README.md",
-            tofile="README.md",
+            fromfile=relative_target,
+            tofile=relative_target,
             lineterm="",
         )
     )
-    proposal["target_path"] = "README.md"
+    proposal["target_path"] = relative_target
     proposal["diff_preview"] = "\n".join(diff_lines[:80]) if diff_lines else "(no diff)"
     return proposal
 
@@ -177,15 +234,17 @@ def _execute_task(session: dict) -> dict:
     latest_user_text = session["history"][-1]["text"] if session.get("history") else request
     effective_text = f"{request}\n{latest_user_text}"
 
-    if _looks_like_repository_analysis_request(effective_text):
+    if _looks_like_repository_analysis_request(effective_text) or _looks_like_file_update_request(effective_text):
         context_files = _load_context_files(READ_ONLY_CONTEXT_PATHS)
         analysis = analyze_repository_task(
             request=request,
             history=session["history"],
             context_files=context_files,
         )
-        if _looks_like_readme_update_request(effective_text):
-            session["proposal"] = _build_readme_proposal(session, analysis)
+        if _looks_like_file_update_request(effective_text):
+            target_path = _resolve_writable_target(effective_text)
+            if target_path:
+                session["proposal"] = _build_file_proposal(session, analysis, target_path)
         return analysis
 
     return _fallback_execution_result(request)
@@ -197,21 +256,24 @@ def apply_task_proposal(session_id: str) -> dict | None:
         return None
 
     proposal = session.get("proposal") or {}
-    if proposal.get("target_path") != "README.md":
+    target_path = proposal.get("target_path", "")
+    allowed_targets = set(_writable_target_inventory())
+    if target_path not in allowed_targets:
         return session
 
     proposed_content = proposal.get("proposed_content", "")
-    write_file(str(README_PATH), proposed_content)
+    absolute_target = BASE_DIR / target_path
+    write_file(str(absolute_target), proposed_content)
     session["status"] = "awaiting_reply"
     session["applied_change"] = {
-        "target_path": "README.md",
+        "target_path": target_path,
         "applied_at": _utc_now_iso(),
-        "summary": proposal.get("summary", "README 업데이트 적용 완료"),
+        "summary": proposal.get("summary", "파일 업데이트 적용 완료"),
     }
-    session["history"].append(_new_history_entry("assistant", "Applied README proposal."))
+    session["history"].append(_new_history_entry("assistant", f"Applied file proposal to {target_path}."))
     session["execution"] = {
-        "summary": "README.md 변경을 실제로 적용했습니다.",
-        "findings": ["제안된 README 변경 내용을 저장소에 반영했습니다."],
+        "summary": f"{target_path} 변경을 실제로 적용했습니다.",
+        "findings": [f"제안된 {target_path} 변경 내용을 저장소에 반영했습니다."],
         "recommended_changes": ["필요하면 이어서 검토 후 추가 수정이나 테스트를 진행할 수 있습니다."],
         "follow_up_question": "",
     }
@@ -284,7 +346,8 @@ def build_task_blocks(session: dict) -> list[dict]:
                 "text": {
                     "type": "mrkdwn",
                     "text": (
-                        f"*README Proposal*\n{proposal_summary}\n\n"
+                        f"*File Proposal*\n{proposal_summary}\n\n"
+                        f"*Target*\n`{proposal.get('target_path', '')}`\n\n"
                         f"*Reasons*\n{proposal_reasons}\n\n"
                         f"*Diff Preview*\n```{diff_preview[:2800]}```"
                     ),
@@ -321,7 +384,7 @@ def build_task_blocks(session: dict) -> list[dict]:
                 "elements": [
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "Apply README Update"},
+                        "text": {"type": "plain_text", "text": "Apply Proposed Update"},
                         "style": "primary",
                         "action_id": "factory_task_apply_proposal",
                         "value": session["session_id"],

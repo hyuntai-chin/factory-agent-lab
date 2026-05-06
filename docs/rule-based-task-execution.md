@@ -21,7 +21,7 @@
 이 브랜치에서 우선 구현할 범위:
 
 1. read-only 분석 요청을 실제 저장소 분석으로 연결
-2. README/문서 계열 요청에 대해 수정 제안 생성
+2. README/문서/선택된 텍스트 파일 요청에 대해 수정 제안 생성
 3. 사용자 승인 후 제한된 파일에 실제 패치 적용
 4. 가능하면 관련 테스트 또는 최소 검증 수행
 
@@ -69,7 +69,14 @@
 
 ## Safety
 
-- 실제 수정 대상은 우선 `README.md` 로 제한
+- 실제 수정 대상은 allowlist 기반 텍스트 파일로 제한
+- 현재 allowlist 예시:
+  - `README.md`
+  - `docs/*.md`
+  - `orchestrator/*.py`
+  - `slack_app/*.py`
+  - `docker/Dockerfile`
+  - `docker/docker-compose.yml`
 - destructive action 금지
 - 승인 전 파일 쓰기 금지
 - 모든 결과는 세션 파일에 기록
@@ -77,7 +84,7 @@
 ## Near-Term Implementation
 
 1. 세션 상태에 `proposal` 필드 추가
-2. README 수정 제안 생성 함수 추가
+2. 일반 파일 수정 제안 생성 함수 추가
 3. 승인 버튼을 분석 승인과 수정 승인으로 구분
-4. README 패치 적용 함수 추가
+4. allowlist 대상 파일 패치 적용 함수 추가
 5. Slack thread에서 제안/적용 결과를 명확히 구분해서 표시

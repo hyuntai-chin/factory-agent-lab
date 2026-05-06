@@ -205,10 +205,11 @@ Rules:
     return json.loads(response.choices[0].message.content)
 
 
-def propose_readme_update(
+def propose_file_update(
     request: str,
     history: list[dict],
-    current_readme: str,
+    target_path: str,
+    current_content: str,
     analysis: dict,
 ) -> dict:
     history_lines = []
@@ -218,7 +219,7 @@ def propose_readme_update(
         history_lines.append(f"{role}: {text}")
 
     prompt = f"""
-You are preparing a README update proposal for a Slack task.
+You are preparing a file update proposal for a Slack task.
 
 Return ONLY valid JSON.
 Do not include markdown fences.
@@ -230,24 +231,27 @@ Primary request:
 Recent conversation history:
 {chr(10).join(history_lines) if history_lines else "(none)"}
 
-Current README:
-{current_readme}
+Target file:
+{target_path}
+
+Current file content:
+{current_content}
 
 Analysis result:
 {json.dumps(analysis, ensure_ascii=False, indent=2)}
 
 Return this exact schema:
 {{
-  "summary": "short Korean summary of the proposed README update",
+  "summary": "short Korean summary of the proposed file update",
   "reasons": ["reason 1", "reason 2"],
-  "proposed_content": "full README markdown content"
+  "proposed_content": "full updated file content"
 }}
 
 Rules:
-- Write all fields in Korean except the README content itself, which can keep existing language and style.
-- Update the README concretely based on the analysis.
+- Write all fields in Korean except the file content itself, which can keep existing language and style.
+- Update the target file concretely based on the analysis.
 - Keep the existing structure when possible instead of rewriting everything unnecessarily.
-- `proposed_content` must contain the full updated README content, not a diff.
+- `proposed_content` must contain the full updated file content, not a diff.
 """
 
     response = client.chat.completions.create(
@@ -259,7 +263,8 @@ Rules:
     usage = response.usage
     if usage:
         logger.info(
-            "openai readme_proposal prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            "openai file_proposal target=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            target_path,
             getattr(usage, "prompt_tokens", None),
             getattr(usage, "completion_tokens", None),
             getattr(usage, "total_tokens", None),
