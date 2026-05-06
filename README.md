@@ -57,7 +57,7 @@ factory-agent-lab/
 
 핵심 기능:
 
-- `/factory help`, `/factory status`, `/factory init <project-name> [description]` 처리
+- `/factory help`, `/factory status`, `/factory init <project-name> [description]`, `/factory remote`, `/factory push` 처리
 - OpenAI가 반환한 JSON 계획을 정규화
 - 생성 대상 경로를 `workspace/projects/<project-name>` 내부로 제한
 - 허용된 명령만 실행
@@ -86,6 +86,8 @@ factory-agent-lab/
 - `help`: 사용 가능한 명령 목록 반환
 - `status`: 워크스페이스 경로와 상태 반환
 - `init <project-name> [description]`: OpenAI에 프로젝트 설명을 포함한 초기 스켈레톤 생성 계획 요청 후 반영
+- `remote <project-name> <repo-url>`: 프로젝트 Git 저장소의 `origin` 설정 또는 갱신
+- `push <project-name> [branch]`: 프로젝트 저장소의 현재 브랜치 또는 지정 브랜치를 원격으로 push
 - `task <project-name> <request>`: 선택한 프로젝트 내부를 대상으로 Slack thread 기반 상호작용 세션 시작
 
 ### 3. OpenAI 호출 계층
@@ -306,21 +308,29 @@ Starting Slack app in Socket Mode...
 - `/factory help`: 지원 명령 목록 확인
 - `/factory status`: 오케스트레이터 상태, 프로젝트 루트, 현재 생성된 프로젝트 목록 확인
 - `/factory init amr-mini-sim ...`: 설명을 함께 전달해 도메인에 맞는 초기 프로젝트 골격 생성 시도
+- `/factory remote amr-mini-sim <repo-url>`: `amr-mini-sim` 프로젝트 원격 저장소 연결
+- `/factory push amr-mini-sim [branch]`: `amr-mini-sim` 프로젝트 브랜치를 원격으로 push
 - `/factory task amr-mini-sim ...`: `workspace/projects/amr-mini-sim` 내부를 대상으로 Slack thread 안에서 승인/답장 기반 task 세션 시작
 
 예상 동작:
 
 - `/factory help`
-  - `available commands: init <project-name> [description], task <project-name> <request>, status, help`
+  - `available commands: init <project-name> [description], remote <project-name> <repo-url>, push <project-name> [branch], task <project-name> <request>, status, help`
 - `/factory status`
   - `status: ok`
   - `projects root: .../workspace/projects`
   - `projects:`
   - 현재는 `amr-mini-sim` 같은 프로젝트 디렉터리 목록
+  - 각 프로젝트마다 `branch=...`, `remote=...`, `worktree=clean|dirty` 요약 표시
 - `/factory init amr-mini-sim small indoor warehouse AMR simulator with a 2D grid and A* path planning`
   - 프로젝트 이름은 `amr-mini-sim`
   - 뒤의 설명 문자열 전체가 setup agent 프롬프트에 전달됨
   - 설명이 없으면 기본값 `initialize a minimal Python simulation project` 를 사용
+- `/factory remote amr-mini-sim git@github.com:hyuntai-chin/amr-mini-sim.git`
+  - 프로젝트 내부 Git 저장소의 `origin` 을 추가하거나 갱신
+- `/factory push amr-mini-sim`
+  - 프로젝트 내부 현재 브랜치를 `origin` 으로 push
+  - `origin` 이 없으면 먼저 `/factory remote ...` 가 필요
 - `/factory task amr-mini-sim 현재 중복되어 있는 코드를 정리해줘`
   - channel에 task 세션 메시지를 생성
   - 분석/적용 대상은 `workspace/projects/amr-mini-sim` 내부 파일로 제한
