@@ -2,6 +2,8 @@
 
 Slack 슬래시 커맨드로 OpenAI 기반 스캐폴딩을 호출하고, 생성 계획을 작업용 프로젝트 디렉터리에 반영하는 작은 실험용 저장소입니다.
 
+Planner/worker 오케스트레이션 방향은 [docs/planner-worker-refactor.md](/home/chinhyuntai/projects/factory-agent-lab/docs/planner-worker-refactor.md) 에 정리되어 있습니다.
+
 현재 구조는 크게 3개로 나뉩니다.
 
 - `slack_app`: Slack Socket Mode 앱 진입점

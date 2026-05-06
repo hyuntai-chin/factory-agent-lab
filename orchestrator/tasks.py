@@ -5,20 +5,13 @@ import json
 from pathlib import Path
 import uuid
 
-from .agents import analyze_repository_task, plan_task_session
+from .agents import plan_task_session
 from .tools import ensure_dir
+from .workers import repository_inventory, run_repo_analyst
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SESSIONS_DIR = BASE_DIR / "workspace" / "runs" / "factory_sessions"
-READ_ONLY_CONTEXT_PATHS = [
-    BASE_DIR / "README.md",
-    BASE_DIR / "slack_app" / "app.py",
-    BASE_DIR / "orchestrator" / "main.py",
-    BASE_DIR / "orchestrator" / "agents.py",
-    BASE_DIR / "orchestrator" / "tasks.py",
-    BASE_DIR / "orchestrator" / "tools.py",
-]
 
 
 def _utc_now_iso() -> str:
@@ -81,76 +74,55 @@ def _format_bullets(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
 
 
-def _looks_like_readme_request(text: str) -> bool:
-    normalized = str(text or "").lower()
-    keywords = ("readme", "문서", "설명", "업데이트", "정리")
-    return "readme" in normalized or any(keyword in normalized for keyword in keywords)
-
-
-def _looks_like_repository_analysis_request(text: str) -> bool:
-    normalized = str(text or "").lower()
-    keywords = (
-        "분석",
-        "리뷰",
-        "설명",
-        "구조",
-        "흐름",
-        "상태",
-        "점검",
-        "파악",
-        "검토",
-        "readme",
-        "코드",
-        "프로젝트",
-        "repository",
-        "repo",
-        "codebase",
-        "review",
-        "analy",
-    )
-    return any(keyword in normalized for keyword in keywords)
-
-
-def _load_context_files(paths: list[Path]) -> list[dict]:
-    context_files = []
-    for path in paths:
-        if not path.exists() or not path.is_file():
-            continue
-        context_files.append(
-            {
-                "path": str(path.relative_to(BASE_DIR)),
-                "content": path.read_text(encoding="utf-8"),
-            }
-        )
-    return context_files
-
-
 def _fallback_execution_result(request: str) -> dict:
     return {
-        "summary": f"현재 요청은 planning 단계까지 지원합니다: {request}",
+        "summary": f"현재 planner가 실행 경로를 확정하지 못했습니다: {request}",
         "findings": [
-            "이 세션은 아직 일반 코드 수정 실행까지 연결되지 않았습니다.",
-            "현재는 README/문서 검토처럼 read-only 분석 요청을 우선 지원합니다.",
+            "현재 worker 실행은 `repo_analyst` 중심으로 연결되어 있습니다.",
+            "planner가 적절한 실행 액션 대신 대기 또는 추가 질문이 필요한 상태로 판단했습니다.",
         ],
         "recommended_changes": [
-            "요청을 README 분석, 문서 검토, 현재 구조 설명처럼 read-only 작업으로 좁혀 주세요.",
-            "다음 단계에서는 승인 후 실제 파일 수정 실행을 붙이는 것이 적절합니다.",
+            "요청 범위를 더 구체화하거나 특정 대상 파일을 함께 지정해 주세요.",
+            "다음 단계에서는 coder/tester worker를 추가해 실행 범위를 넓히는 것이 적절합니다.",
         ],
-        "follow_up_question": "우선 README나 특정 파일 분석으로 좁힐까요?",
+        "follow_up_question": "분석 대상을 파일이나 디렉터리 단위로 좁힐까요?",
     }
 
 
-def _execute_task(session: dict) -> dict:
-    request = session["request"]
-    latest_user_text = session["history"][-1]["text"] if session.get("history") else request
-    effective_text = f"{request}\n{latest_user_text}"
+def _plan_session(request: str, history: list[dict]) -> dict:
+    plan = plan_task_session(request=request, history=history)
+    plan.setdefault("summary", "요약 없음")
+    plan.setdefault("next_action", "ask_clarification")
+    plan.setdefault("worker", "none")
+    plan.setdefault("targets", [])
+    plan.setdefault("needs_approval", True)
+    plan.setdefault("needs_clarification", False)
+    plan.setdefault("question", "")
+    plan.setdefault("success_criteria", [])
+    return plan
 
-    if _looks_like_repository_analysis_request(effective_text):
-        context_files = _load_context_files(READ_ONLY_CONTEXT_PATHS)
-        return analyze_repository_task(
+
+def _execute_task(session: dict) -> dict:
+    plan = session.get("plan", {})
+    next_action = plan.get("next_action", "")
+    worker = plan.get("worker", "none")
+    targets = plan.get("targets", [])
+    request = session["request"]
+
+    if next_action == "ask_clarification":
+        question = plan.get("question") or "세부 범위를 조금 더 알려주세요."
+        return {
+            "summary": "추가 확인이 필요합니다.",
+            "findings": ["현재 요청만으로는 정확한 실행 범위를 확정하기 어렵습니다."],
+            "recommended_changes": ["아래 질문에 답하면 다음 단계 실행 품질이 좋아집니다."],
+            "follow_up_question": question,
+        }
+
+    if next_action == "analyze_repository" and worker == "repo_analyst":
+        return run_repo_analyst(
             request=request,
             history=session["history"],
-            context_files=context_files,
+            targets=targets,
         )
 
     return _fallback_execution_result(request)
@@ -159,8 +131,11 @@ def _execute_task(session: dict) -> dict:
 def build_task_blocks(session: dict) -> list[dict]:
     plan = session["plan"]
     summary = plan.get("summary", "요약 없음")
-    proposed_steps = _format_bullets(plan.get("proposed_steps", []))
-    open_questions = _format_bullets(plan.get("open_questions", []))
+    success_criteria = _format_bullets(plan.get("success_criteria", []))
+    targets = _format_bullets(plan.get("targets", []))
+    question = plan.get("question", "") or "- 없음"
+    next_action = plan.get("next_action", "unknown")
+    worker = plan.get("worker", "none")
 
     status_map = {
         "awaiting_approval": "승인 대기",
@@ -182,7 +157,9 @@ def build_task_blocks(session: dict) -> list[dict]:
                     f"*Factory Task Session*\n"
                     f"*Session*: `{session['session_id']}`\n"
                     f"*Status*: {status_label}\n"
-                    f"*Request*: {session['request']}"
+                    f"*Request*: {session['request']}\n"
+                    f"*Next Action*: `{next_action}`\n"
+                    f"*Worker*: `{worker}`"
                 ),
             },
         },
@@ -192,8 +169,9 @@ def build_task_blocks(session: dict) -> list[dict]:
                 "type": "mrkdwn",
                 "text": (
                     f"*Current Summary*\n{summary}\n\n"
-                    f"*Proposed Steps*\n{proposed_steps}\n\n"
-                    f"*Open Questions*\n{open_questions}"
+                    f"*Targets*\n{targets}\n\n"
+                    f"*Success Criteria*\n{success_criteria}\n\n"
+                    f"*Planner Question*\n{question}"
                 ),
             },
         },
@@ -241,7 +219,10 @@ def build_task_text(session: dict) -> str:
 
 
 def start_task_session(request: str, channel_id: str, user_id: str) -> dict:
-    plan = plan_task_session(request=request, history=[])
+    plan = _plan_session(
+        request=request,
+        history=[_new_history_entry("system", f"repository inventory: {', '.join(repository_inventory())}")],
+    )
     session = {
         "session_id": uuid.uuid4().hex[:10],
         "channel_id": channel_id,
@@ -251,7 +232,10 @@ def start_task_session(request: str, channel_id: str, user_id: str) -> dict:
         "thread_ts": None,
         "created_at": _utc_now_iso(),
         "updated_at": _utc_now_iso(),
-        "history": [_new_history_entry("user", request)],
+        "history": [
+            _new_history_entry("system", f"repository inventory: {', '.join(repository_inventory())}"),
+            _new_history_entry("user", request),
+        ],
         "plan": plan,
     }
     return save_session(session)
@@ -296,7 +280,7 @@ def add_task_reply(session_id: str, text: str) -> dict | None:
         return session
 
     session["history"].append(_new_history_entry("user", text))
-    updated_plan = plan_task_session(
+    updated_plan = _plan_session(
         request=session["request"],
         history=session["history"],
     )

@@ -111,15 +111,26 @@ Recent conversation history:
 Return this exact schema:
 {{
   "summary": "short Korean summary for the current task state",
-  "proposed_steps": ["step 1", "step 2", "step 3"],
-  "open_questions": ["question 1", "question 2"]
+  "next_action": "analyze_repository | ask_clarification | wait_for_approval",
+  "worker": "repo_analyst | none",
+  "targets": ["README.md", "orchestrator/main.py"],
+  "needs_approval": true,
+  "needs_clarification": false,
+  "question": "optional Korean question or empty string",
+  "success_criteria": ["criterion 1", "criterion 2"]
 }}
 
 Rules:
 - Write all fields in Korean.
 - Keep the summary concise and action-oriented.
-- proposed_steps should be specific next actions for a coding assistant in Slack.
-- open_questions should be empty when there is nothing useful to ask next.
+- Choose the next_action instead of relying on keyword rules.
+- Use `analyze_repository` when the user wants code analysis, repository explanation, review, or documentation comparison.
+- Use `ask_clarification` when the request is ambiguous enough that execution would be low quality without a follow-up question.
+- Use `wait_for_approval` when you think the next concrete execution step should happen only after approval.
+- Set worker to `repo_analyst` only when the next action is repository analysis.
+- targets should list the most relevant repository paths when possible.
+- question should be empty unless needs_clarification is true.
+- success_criteria should be concrete and task-specific.
 - Prefer practical engineering language, not motivational language.
 """
 
