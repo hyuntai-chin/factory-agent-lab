@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-import difflib
 import json
 from pathlib import Path
 import uuid
 
-from .agents import analyze_repository_task, plan_task_session, propose_file_update
-from .tools import ensure_dir, write_file
+from .agents import plan_task_session
+from .tools import ensure_dir
+from .workers import (
+    run_applier_worker,
+    run_proposal_writer_worker,
+    run_repo_analyst_worker,
+    run_tester_worker,
+)
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -76,6 +81,17 @@ def _format_bullets(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
 
 
+def _worker_label(worker_name: str) -> str:
+    labels = {
+        "repo_analyst": "repo_analyst",
+        "proposal_writer": "proposal_writer",
+        "applier": "applier",
+        "tester": "tester",
+        "fallback_responder": "fallback_responder",
+    }
+    return labels.get(worker_name, worker_name)
+
+
 def _normalize_project_name(project_name: str) -> str:
     normalized = str(project_name or "").strip().lower().replace("\\", "/")
     normalized = normalized.split("/")[-1]
@@ -92,12 +108,6 @@ def _looks_like_readme_request(text: str) -> bool:
     normalized = str(text or "").lower()
     keywords = ("readme", "문서", "설명", "업데이트", "정리")
     return "readme" in normalized or any(keyword in normalized for keyword in keywords)
-
-
-def _looks_like_readme_update_request(text: str) -> bool:
-    normalized = str(text or "").lower()
-    keywords = ("update", "fix", "revise", "edit", "수정", "업데이트", "고쳐", "정리", "개선")
-    return _looks_like_readme_request(normalized) and any(keyword in normalized for keyword in keywords)
 
 
 def _looks_like_file_update_request(text: str) -> bool:
@@ -205,53 +215,85 @@ def _fallback_execution_result(request: str) -> dict:
     }
 
 
-def _build_file_proposal(session: dict, analysis: dict, target_path: Path) -> dict:
-    project_root_dir = Path(session["project_root"])
-    current_content = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
-    relative_target = str(target_path.relative_to(project_root_dir))
-    proposal = propose_file_update(
-        request=session["request"],
-        history=session["history"],
-        target_path=relative_target,
-        current_content=current_content,
-        analysis=analysis,
-    )
-
-    proposed_content = proposal.get("proposed_content", "")
-    diff_lines = list(
-        difflib.unified_diff(
-            current_content.splitlines(),
-            proposed_content.splitlines(),
-            fromfile=relative_target,
-            tofile=relative_target,
-            lineterm="",
-        )
-    )
-    proposal["target_path"] = relative_target
-    proposal["diff_preview"] = "\n".join(diff_lines[:80]) if diff_lines else "(no diff)"
-    return proposal
+def _build_task_pipeline(request_text: str) -> list[str]:
+    if _looks_like_file_update_request(request_text):
+        return ["repo_analyst", "proposal_writer"]
+    if _looks_like_repository_analysis_request(request_text):
+        return ["repo_analyst"]
+    return ["fallback_responder"]
 
 
-def _execute_task(session: dict) -> dict:
+def _run_task_worker(session: dict, worker_name: str, effective_text: str) -> dict:
     project_root_dir = Path(session["project_root"])
     request = session["request"]
-    latest_user_text = session["history"][-1]["text"] if session.get("history") else request
-    effective_text = f"{request}\n{latest_user_text}"
-
-    if _looks_like_repository_analysis_request(effective_text) or _looks_like_file_update_request(effective_text):
+    if worker_name == "repo_analyst":
         context_files = _load_context_files(_project_file_inventory(project_root_dir)[:20])
-        analysis = analyze_repository_task(
+        return run_repo_analyst_worker(
             request=request,
             history=session["history"],
             context_files=context_files,
         )
-        if _looks_like_file_update_request(effective_text):
-            target_path = _resolve_writable_target(effective_text, project_root_dir)
-            if target_path:
-                session["proposal"] = _build_file_proposal(session, analysis, target_path)
-        return analysis
 
-    return _fallback_execution_result(request)
+    if worker_name == "proposal_writer":
+        target_path = _resolve_writable_target(effective_text, project_root_dir)
+        if not target_path:
+            return {
+                "summary": "수정 대상 파일을 특정하지 못했습니다.",
+                "findings": ["프로젝트 내부 파일명이나 경로가 요청에 충분히 드러나지 않았습니다."],
+                "recommended_changes": ["예: `README.md 업데이트해줘`, `simulation/core.py 주석 보강해줘`처럼 파일을 함께 적어 주세요."],
+                "follow_up_question": "어느 파일을 수정할지 경로나 파일명을 함께 적어줄까요?",
+            }
+
+        analysis = (session.get("worker_results") or {}).get("repo_analyst", {})
+        current_content = target_path.read_text(encoding="utf-8") if target_path.exists() else ""
+        relative_target = str(target_path.relative_to(project_root_dir))
+        proposal = run_proposal_writer_worker(
+            request=request,
+            history=session["history"],
+            target_path=relative_target,
+            current_content=current_content,
+            analysis=analysis,
+        )
+        session["proposal"] = proposal
+        findings = analysis.get("findings", []) or [f"{relative_target} 관련 수정 근거를 정리했습니다."]
+        return {
+            "summary": f"`{relative_target}` 수정 제안을 생성했습니다.",
+            "findings": findings,
+            "recommended_changes": [f"`{relative_target}` 제안을 검토한 뒤 `Apply Proposed Update` 로 적용할 수 있습니다."],
+            "follow_up_question": "",
+        }
+
+    if worker_name == "fallback_responder":
+        return _fallback_execution_result(request)
+
+    return {
+        "summary": f"알 수 없는 worker: {worker_name}",
+        "findings": ["오케스트레이터에 등록되지 않은 worker가 요청되었습니다."],
+        "recommended_changes": ["worker 파이프라인 정의를 확인하세요."],
+        "follow_up_question": "",
+    }
+
+
+def _run_task_pipeline(session: dict) -> dict:
+    request = session["request"]
+    latest_user_text = session["history"][-1]["text"] if session.get("history") else request
+    effective_text = f"{request}\n{latest_user_text}"
+    pipeline = _build_task_pipeline(effective_text)
+
+    session["pipeline"] = pipeline
+    session["completed_steps"] = []
+    session["current_step"] = None
+    session["worker_results"] = {}
+
+    for worker_name in pipeline:
+        session["current_step"] = worker_name
+        result = _run_task_worker(session, worker_name, effective_text)
+        session["worker_results"][worker_name] = result
+        session["execution"] = result
+        session["completed_steps"].append(worker_name)
+
+    session["current_step"] = None
+    return session
 
 
 def apply_task_proposal(session_id: str) -> dict | None:
@@ -266,21 +308,33 @@ def apply_task_proposal(session_id: str) -> dict | None:
     if target_path not in allowed_targets:
         return session
 
-    proposed_content = proposal.get("proposed_content", "")
-    absolute_target = project_root_dir / target_path
-    write_file(str(absolute_target), proposed_content)
-    session["status"] = "awaiting_reply"
+    session["status"] = "running"
+    session["pipeline"] = ["applier", "tester"]
+    session["completed_steps"] = []
+    session["current_step"] = "applier"
+    session["worker_results"] = {}
+
+    apply_result = run_applier_worker(project_root_dir, proposal)
+    session["worker_results"]["applier"] = apply_result
+    session["completed_steps"].append("applier")
     session["applied_change"] = {
         "target_path": target_path,
         "applied_at": _utc_now_iso(),
         "summary": proposal.get("summary", "파일 업데이트 적용 완료"),
     }
     session["history"].append(_new_history_entry("assistant", f"Applied file proposal to {target_path}."))
+
+    session["current_step"] = "tester"
+    test_result = run_tester_worker(project_root_dir, target_path)
+    session["worker_results"]["tester"] = test_result
+    session["completed_steps"].append("tester")
+    session["current_step"] = None
+    session["status"] = "awaiting_reply"
     session["execution"] = {
-        "summary": f"{target_path} 변경을 실제로 적용했습니다.",
-        "findings": [f"제안된 {target_path} 변경 내용을 저장소에 반영했습니다."],
-        "recommended_changes": ["필요하면 이어서 검토 후 추가 수정이나 테스트를 진행할 수 있습니다."],
-        "follow_up_question": "",
+        "summary": f"{apply_result.get('summary', '')} {test_result.get('summary', '')}".strip(),
+        "findings": (apply_result.get("findings", []) or []) + (test_result.get("findings", []) or []),
+        "recommended_changes": (apply_result.get("recommended_changes", []) or []) + (test_result.get("recommended_changes", []) or []),
+        "follow_up_question": test_result.get("follow_up_question", ""),
     }
     return save_session(session)
 
@@ -306,6 +360,9 @@ def build_task_blocks(session: dict) -> list[dict]:
     proposal_summary = proposal.get("summary", "")
     proposal_reasons = _format_bullets(proposal.get("reasons", []))
     diff_preview = proposal.get("diff_preview", "")
+    pipeline = " -> ".join(_worker_label(item) for item in session.get("pipeline", [])) or "- 없음"
+    completed_steps = _format_bullets([_worker_label(item) for item in session.get("completed_steps", [])])
+    current_step = _worker_label(session.get("current_step")) if session.get("current_step") else "- 없음"
 
     blocks = [
         {
@@ -328,7 +385,10 @@ def build_task_blocks(session: dict) -> list[dict]:
                 "text": (
                     f"*Current Summary*\n{summary}\n\n"
                     f"*Proposed Steps*\n{proposed_steps}\n\n"
-                    f"*Open Questions*\n{open_questions}"
+                    f"*Open Questions*\n{open_questions}\n\n"
+                    f"*Worker Pipeline*\n`{pipeline}`\n\n"
+                    f"*Current Step*\n`{current_step}`\n\n"
+                    f"*Completed Steps*\n{completed_steps}"
                 ),
             },
         },
@@ -435,6 +495,10 @@ def start_task_session(project_name: str, request: str, channel_id: str, user_id
             _new_history_entry("user", request),
         ],
         "plan": plan,
+        "pipeline": [],
+        "current_step": None,
+        "completed_steps": [],
+        "worker_results": {},
     }
     return save_session(session)
 
@@ -458,7 +522,7 @@ def approve_task_session(session_id: str) -> dict | None:
         "이제 이 thread에서 추가 제약이나 확인 사항을 주고받을 수 있습니다."
     ).strip()
     session = save_session(session)
-    session["execution"] = _execute_task(session)
+    session = _run_task_pipeline(session)
     session["status"] = "awaiting_apply_approval" if session.get("proposal") else "awaiting_reply"
     return save_session(session)
 
@@ -484,6 +548,6 @@ def add_task_reply(session_id: str, text: str) -> dict | None:
         history=session["history"],
     )
     session["plan"] = updated_plan
-    session["execution"] = _execute_task(session)
+    session = _run_task_pipeline(session)
     session["status"] = "awaiting_apply_approval" if session.get("proposal") else "awaiting_reply"
     return save_session(session)

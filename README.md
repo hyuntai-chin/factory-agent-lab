@@ -18,7 +18,8 @@ factory-agent-lab/
 ├── orchestrator/
 │   ├── agents.py
 │   ├── main.py
-│   └── tools.py
+│   ├── tools.py
+│   └── workers.py
 ├── slack_app/
 │   └── app.py
 └── workspace/
@@ -124,7 +125,31 @@ factory-agent-lab/
 - Git 초기화가 필요하면 에이전트가 `git init`, `git add .`, `git commit -m "..."` 를 선택 가능
 - 생성 프로젝트의 첫 커밋이 필요하면 오케스트레이터가 바깥 저장소의 Git 사용자 정보를 환경변수로 전달
 
-### 4. 파일 시스템/유틸 계층
+### 4. Task Worker 계층
+
+[orchestrator/workers.py](/home/chinhyuntai/projects/factory-agent-lab/orchestrator/workers.py) 는 규칙 기반 task 실행을 worker 단위로 나눕니다.
+
+현재 worker 구성:
+
+- `repo_analyst`
+  - 프로젝트 내부 파일 컨텍스트를 읽고 read-only 분석 수행
+- `proposal_writer`
+  - 선택된 파일에 대한 수정 제안과 diff preview 생성
+- `applier`
+  - 승인된 제안을 실제 파일에 반영
+- `tester`
+  - 적용 직후 최소 검증 실행
+  - 현재는 `.py` 에 `py_compile`, `.json` 에 JSON 파싱 검증 지원
+
+`orchestrator/tasks.py` 는 여전히 규칙 기반 dispatcher 역할을 하고, 요청 유형에 따라 고정 worker pipeline 을 선택합니다.
+
+예:
+
+- 분석 요청: `repo_analyst`
+- 수정 제안 요청: `repo_analyst -> proposal_writer`
+- 적용 승인 후: `applier -> tester`
+
+### 5. 파일 시스템/유틸 계층
 
 [orchestrator/tools.py](/home/chinhyuntai/projects/factory-agent-lab/orchestrator/tools.py) 는 저수준 유틸리티를 제공합니다.
 
@@ -141,7 +166,7 @@ factory-agent-lab/
 - `run_cmd()` 는 `shell=True` 를 사용합니다.
 - 다만 상위 로직에서 명령 화이트리스트를 두고 있어서 현재는 제한된 Git 명령만 실제 실행됩니다.
 
-### 5. 실제 작업 공간
+### 6. 실제 작업 공간
 
 현재 샘플 생성물은 `workspace/app` 아래에 있지만, 새 생성 프로젝트의 기본 대상은 `workspace/projects/<project-name>` 입니다.
 
@@ -308,8 +333,10 @@ Starting Slack app in Socket Mode...
   - channel에 task 세션 메시지를 생성
   - 분석/적용 대상은 `workspace/projects/test_proj` 내부 파일로 제한
   - Approve / Cancel 버튼 제공
-  - 승인 후 실제 저장소 파일을 읽는 read-only 분석 결과를 thread에 게시
-  - 문서/선택된 텍스트 파일 업데이트 성격의 요청이면 `Apply Proposed Update` 버튼으로 실제 파일 변경까지 이어질 수 있음
+  - 승인 후 규칙 기반 dispatcher 가 worker pipeline 을 선택
+  - 분석 요청이면 `repo_analyst` 가 실제 저장소 파일을 읽는 read-only 분석 결과를 thread에 게시
+  - 문서/선택된 텍스트 파일 업데이트 성격의 요청이면 `repo_analyst -> proposal_writer` 로 제안을 만들고 `Apply Proposed Update` 버튼으로 실제 파일 변경까지 이어질 수 있음
+  - 적용 후에는 `applier -> tester` 순서로 반영과 최소 검증을 수행
   - 이후 thread 답장으로 추가 제약이나 질문을 이어갈 수 있음
 
 ### 7. Slack 없이 로컬에서 확인하는 방법
